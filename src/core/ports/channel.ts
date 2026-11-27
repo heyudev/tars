@@ -1,0 +1,60 @@
+import type {
+  ChannelCapabilities,
+  ChannelKind,
+  Scope,
+  UnifiedEvent,
+} from "../types/primitives.js";
+import type { ProposedAction } from "../types/decision.js";
+
+/**
+ * Optimistic acknowledgement returned synchronously for interactive card callbacks
+ * (must finish well within Feishu's 3-second callback deadline).
+ */
+export interface CardActionAck {
+  readonly toast?: {
+    readonly type: "success" | "info" | "warning" | "error";
+    readonly content: string;
+  };
+  readonly immediateStatusText?: string;
+}
+
+/**
+ * Abstract streaming output session.
+ * Feishu implements this via CardKit 2.0 streaming updates with local throttling;
+ * channels without streaming cards buffer deltas and send a single final message.
+ */
+export interface StreamSession {
+  pushDelta(chunk: string): Promise<void>;
+  finalize(finalText: string, options?: { readonly attachFeedbackBar?: boolean }): Promise<{
+    readonly messageId: string;
+  }>;
+  abort(reason: string): Promise<void>;
+}
+
+export interface SendActionInput {
+  readonly actionId: string;
+  readonly idempotencyKey: string;
+  readonly scope: Scope;
+  readonly action: ProposedAction;
+  readonly replyToMessageId?: string;
+}
+
+export interface SendActionResult {
+  readonly messageId: string;
+}
+
+export type EventHandler = (event: UnifiedEvent) => Promise<CardActionAck | void>;
+
+export interface ChannelAdapter {
+  readonly kind: ChannelKind;
+  getCapabilities(): ChannelCapabilities;
+  start(onEvent: EventHandler): Promise<void>;
+  stop(): Promise<void>;
+  addReaction?(messageId: string, emojiType: string): Promise<void>;
+  sendAction(input: SendActionInput): Promise<SendActionResult>;
+  openStreamSession?(input: {
+    readonly actionId: string;
+    readonly scope: Scope;
+    readonly replyToMessageId?: string;
+  }): Promise<StreamSession>;
+}
