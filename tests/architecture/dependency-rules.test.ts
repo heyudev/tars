@@ -59,12 +59,15 @@ describe("architecture dependency boundaries", () => {
   it("blocks dynamic import() and require() of LLM or storage drivers in src/core", () => {
     const root = createFixture({
       "src/core/bad-dynamic.ts": [
+        'import { DatabaseSync } from "node:sqlite";',
         'export async function run() { return import("openai"); }',
         'export const db = require("better-sqlite3");',
+        "export const sqlite = DatabaseSync;",
       ].join("\n"),
     });
     const violations = checkCoreDependencies(root);
     expect(violations.map((v: { specifier: string }) => v.specifier)).toEqual([
+      "node:sqlite",
       "openai",
       "better-sqlite3",
     ]);

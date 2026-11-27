@@ -18,6 +18,7 @@ export const FORBIDDEN_CORE_PACKAGES = [
   "@anthropic-ai/",
   "@google/genai",
   "@google/generative-ai",
+  "node:sqlite",
   "better-sqlite3",
   "pg",
   "mysql2",

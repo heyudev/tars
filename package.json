@@ -15,6 +15,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/cli.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
     "check:deps": "node scripts/check-dependencies.mjs",
@@ -23,6 +24,7 @@
     "check": "pnpm run typecheck && pnpm run lint && pnpm run check:deps && pnpm run test && pnpm run build"
   },
   "dependencies": {
+    "@larksuiteoapi/node-sdk": "^1.77.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {
