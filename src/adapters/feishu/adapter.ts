@@ -7,9 +7,11 @@ import type {
   SendActionInput,
   SendActionResult,
   StreamSession,
+  UnifiedEvent,
 } from "../../core/index.js";
 import {
   buildCardKitStreamingSchema,
+  buildOnboardingCardSchema,
   FeishuStreamingCardSession,
   type FeishuCardKitTransport,
 } from "./streaming-card.js";
@@ -22,10 +24,12 @@ import {
   formatFeishuCardCallbackResponse,
   normalizeBotAddedEvent,
   normalizeCardActionEvent,
+  normalizeHistoryMessageItem,
   normalizeMessageReceiveEvent,
   normalizeReactionCreatedEvent,
   type FeishuBotAddedPayload,
   type FeishuCardActionPayload,
+  type FeishuHistoryMessageItem,
   type FeishuMessageReceivePayload,
   type FeishuReactionCreatedPayload,
 } from "./normalize.js";
@@ -87,6 +91,10 @@ export class FeishuAdapter implements ChannelAdapter {
     return this.botInfo;
   }
 
+  getBotDisplayName(): string | undefined {
+    return this.botInfo.appName;
+  }
+
   async start(onEvent: EventHandler): Promise<void> {
     const probeClient: FeishuProbeClient = {
       getBotInfo: async () => {
@@ -115,6 +123,7 @@ export class FeishuAdapter implements ChannelAdapter {
 
     const normalizeCtx = {
       workspaceId: this.config.workspaceId ?? this.config.appId,
+      appId: this.config.appId,
       ...(this.botInfo.openId ? { botOpenId: this.botInfo.openId } : {}),
     };
 
@@ -139,6 +148,9 @@ export class FeishuAdapter implements ChannelAdapter {
           await onEvent(unified);
         }
       },
+      "im.message.reaction.deleted_v1": async () => {
+        // Handled silently to avoid SDK warning noise on reaction removal.
+      },
       "card.action.trigger": async (data: unknown) => {
         const unified = normalizeCardActionEvent(
           data as FeishuCardActionPayload,
@@ -156,6 +168,9 @@ export class FeishuAdapter implements ChannelAdapter {
         if (unified) {
           await onEvent(unified);
         }
+      },
+      "im.chat.member.bot.deleted_v1": async () => {
+        // Handled silently to avoid SDK warning noise when bot is removed from a chat.
       },
     });
 
@@ -194,7 +209,8 @@ export class FeishuAdapter implements ChannelAdapter {
         data: {
           msg_type: "text",
           content,
-          reply_in_thread: input.action.type === "reply_in_thread",
+          reply_in_thread:
+            input.replyInThread ?? Boolean(input.scope.threadId),
           uuid: input.idempotencyKey,
         },
       });
@@ -221,8 +237,9 @@ export class FeishuAdapter implements ChannelAdapter {
     readonly actionId: string;
     readonly scope: Scope;
     readonly replyToMessageId?: string;
+    readonly replyInThread?: boolean;
   }): Promise<StreamSession> {
-    const elementId = "zilu_md_body";
+    const elementId = "tars_md_body";
     const transport: FeishuCardKitTransport = {
       createStreamingCard: async ({ elementId: elId, initialContent }) => {
         const cardJson = buildCardKitStreamingSchema({
@@ -346,10 +363,94 @@ export class FeishuAdapter implements ChannelAdapter {
       ...(input.replyToMessageId !== undefined
         ? { replyToMessageId: input.replyToMessageId }
         : {}),
-      replyInThread: Boolean(input.scope.threadId || input.replyToMessageId),
+      replyInThread: input.replyInThread ?? Boolean(input.scope.threadId),
       elementId,
     });
     await session.open();
     return session;
+  }
+
+  async fetchRecentHistory(input: {
+    readonly scope: Scope;
+    readonly limit: number;
+    readonly sinceMs?: number;
+  }): Promise<UnifiedEvent[]> {
+    const limit = Math.max(1, Math.min(200, input.limit));
+    const collected: UnifiedEvent[] = [];
+    let pageToken: string | undefined;
+    const normalizeCtx = {
+      workspaceId: input.scope.workspaceId,
+      appId: this.config.appId,
+      ...(this.botInfo.openId ? { botOpenId: this.botInfo.openId } : {}),
+    };
+    const startTimeSec =
+      input.sinceMs !== undefined
+        ? String(Math.floor(input.sinceMs / 1000))
+        : undefined;
+
+    while (collected.length < limit) {
+      const pageSize = Math.min(50, limit - collected.length);
+      const res = await this.client.im.v1.message.list({
+        params: {
+          container_id_type: "chat",
+          container_id: input.scope.chatId,
+          page_size: pageSize,
+          sort_type: "ByCreateTimeDesc",
+          ...(startTimeSec !== undefined ? { start_time: startTimeSec } : {}),
+          ...(pageToken !== undefined ? { page_token: pageToken } : {}),
+        },
+      });
+
+      const items = (res.data?.items ?? []) as FeishuHistoryMessageItem[];
+      for (const item of items) {
+        const normalized = normalizeHistoryMessageItem(
+          item,
+          input.scope.chatId,
+          normalizeCtx,
+        );
+        if (normalized) {
+          collected.push(normalized);
+        }
+        if (collected.length >= limit) break;
+      }
+
+      if (!res.data?.has_more || !res.data?.page_token) {
+        break;
+      }
+      pageToken = res.data.page_token;
+    }
+
+    // API returned newest -> oldest; return chronological oldest -> newest.
+    return collected.reverse();
+  }
+
+  async sendOnboardingCard(input: {
+    readonly scope: Scope;
+    readonly targetKind: "chat" | "dm";
+    readonly targetId: string;
+    readonly botName?: string;
+    readonly chatName?: string;
+    readonly historyCount: number;
+    readonly mode: "off" | "dry_run" | "live";
+  }): Promise<SendActionResult> {
+    const botName = input.botName ?? this.botInfo.appName;
+    const card = buildOnboardingCardSchema({
+      chatId: input.scope.chatId,
+      ...(botName !== undefined ? { botName } : {}),
+      ...(input.chatName !== undefined ? { chatName: input.chatName } : {}),
+      historyCount: input.historyCount,
+      mode: input.mode,
+    });
+    const res = await this.client.im.v1.message.create({
+      params: {
+        receive_id_type: input.targetKind === "dm" ? "open_id" : "chat_id",
+      },
+      data: {
+        receive_id: input.targetId,
+        msg_type: "interactive",
+        content: JSON.stringify(card),
+      },
+    });
+    return { messageId: res.data?.message_id ?? "" };
   }
 }

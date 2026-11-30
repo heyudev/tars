@@ -79,10 +79,17 @@ export interface ScopedEventStore {
 
   /**
    * Lists persisted events strictly within the provided scope.
+   * When `includeAllThreads` is true and `scope.threadId` is omitted, includes both main-chat and thread events.
+   * When `recent` is true, returns the latest `limit` events in chronological (oldest -> newest) order.
    */
   listEventsByScope(
     scope: Scope,
-    options?: { readonly sinceMs?: number; readonly limit?: number },
+    options?: {
+      readonly sinceMs?: number;
+      readonly limit?: number;
+      readonly includeAllThreads?: boolean;
+      readonly recent?: boolean;
+    },
   ): Promise<UnifiedEvent[]>;
 }
 
@@ -149,6 +156,7 @@ export interface ActionOutboxStore {
     update: {
       readonly status: OutboxActionStatus;
       readonly updatedAtMs: number;
+      readonly content?: string;
       readonly externalMessageId?: string;
       readonly error?: string;
       readonly sentAtMs?: number;

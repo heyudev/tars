@@ -4,26 +4,33 @@ const BooleanEnvSchema = z
   .enum(["true", "false", "1", "0"])
   .transform((v) => v === "true" || v === "1");
 
-export const ZiluEnvSchema = z.object({
-  ZILU_FEISHU_DOMAIN: z.enum(["feishu", "lark"]).default("feishu"),
-  ZILU_FEISHU_APP_ID: z.string().min(1, "ZILU_FEISHU_APP_ID is required"),
-  ZILU_FEISHU_APP_SECRET: z
+export const TarsEnvSchema = z.object({
+  TARS_FEISHU_DOMAIN: z.enum(["feishu", "lark"]).default("feishu"),
+  TARS_FEISHU_APP_ID: z.string().min(1, "TARS_FEISHU_APP_ID is required"),
+  TARS_FEISHU_APP_SECRET: z
     .string()
-    .min(1, "ZILU_FEISHU_APP_SECRET is required"),
-  ZILU_FEISHU_GROUP_ALL_MESSAGES: BooleanEnvSchema.optional(),
-  ZILU_FEISHU_STREAMING_CARD: BooleanEnvSchema.optional(),
-  ZILU_LLM_BASE_URL: z.string().url().optional(),
-  ZILU_LLM_API_KEY: z.string().min(1).optional(),
-  ZILU_LLM_TRIAGE_MODEL: z.string().min(1).optional(),
-  ZILU_LLM_DECISION_MODEL: z.string().min(1).optional(),
-  ZILU_POLICY_PATH: z.string().min(1).optional(),
-  ZILU_DATA_DIR: z.string().min(1).default("./data"),
-  ZILU_LOG_LEVEL: z
+    .min(1, "TARS_FEISHU_APP_SECRET is required"),
+  TARS_FEISHU_GROUP_ALL_MESSAGES: BooleanEnvSchema.optional(),
+  TARS_FEISHU_STREAMING_CARD: BooleanEnvSchema.optional(),
+  TARS_LLM_BASE_URL: z.string().url().optional(),
+  TARS_LLM_API_KEY: z.string().min(1).optional(),
+  TARS_LLM_TRIAGE_MODEL: z.string().min(1).optional(),
+  TARS_LLM_DECISION_MODEL: z.string().min(1).optional(),
+  TARS_LLM_REASONING_EFFORT: z
+    .enum(["none", "minimal", "low", "medium", "high"])
+    .optional(),
+  TARS_POLICY_PATH: z.string().min(1).optional(),
+  TARS_DATA_DIR: z.string().min(1).default("./data"),
+  TARS_LOG_LEVEL: z
     .enum(["debug", "info", "warn", "error"])
     .default("info"),
+  TARS_WEB_ENABLED: BooleanEnvSchema.optional(),
+  TARS_WEB_HOST: z.string().min(1).default("127.0.0.1"),
+  TARS_WEB_PORT: z.coerce.number().int().min(0).max(65535).default(3800),
+  TARS_WEB_TOKEN: z.string().min(1).optional(),
 });
 
-export interface ZiluRuntimeConfig {
+export interface TarsRuntimeConfig {
   readonly feishu: {
     readonly domain: "feishu" | "lark";
     readonly appId: string;
@@ -36,6 +43,13 @@ export interface ZiluRuntimeConfig {
     readonly apiKey: string;
     readonly triageModel: string;
     readonly decisionModel: string;
+    readonly reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high";
+  };
+  readonly web: {
+    readonly enabled: boolean;
+    readonly host: string;
+    readonly port: number;
+    readonly authToken?: string;
   };
   readonly policyPath?: string;
   readonly dataDir: string;
@@ -44,37 +58,48 @@ export interface ZiluRuntimeConfig {
 
 export function loadRuntimeConfig(
   env: Readonly<Record<string, string | undefined>> = process.env,
-): ZiluRuntimeConfig {
-  const parsed = ZiluEnvSchema.parse(env);
+): TarsRuntimeConfig {
+  const parsed = TarsEnvSchema.parse(env);
   const hasLlm =
-    parsed.ZILU_LLM_BASE_URL !== undefined &&
-    parsed.ZILU_LLM_API_KEY !== undefined &&
-    parsed.ZILU_LLM_TRIAGE_MODEL !== undefined &&
-    parsed.ZILU_LLM_DECISION_MODEL !== undefined;
+    parsed.TARS_LLM_BASE_URL !== undefined &&
+    parsed.TARS_LLM_API_KEY !== undefined &&
+    parsed.TARS_LLM_TRIAGE_MODEL !== undefined &&
+    parsed.TARS_LLM_DECISION_MODEL !== undefined;
 
   return {
     feishu: {
-      domain: parsed.ZILU_FEISHU_DOMAIN,
-      appId: parsed.ZILU_FEISHU_APP_ID,
-      appSecret: parsed.ZILU_FEISHU_APP_SECRET,
-      expectGroupAllMessages: parsed.ZILU_FEISHU_GROUP_ALL_MESSAGES ?? true,
-      enableStreamingCard: parsed.ZILU_FEISHU_STREAMING_CARD ?? true,
+      domain: parsed.TARS_FEISHU_DOMAIN,
+      appId: parsed.TARS_FEISHU_APP_ID,
+      appSecret: parsed.TARS_FEISHU_APP_SECRET,
+      expectGroupAllMessages: parsed.TARS_FEISHU_GROUP_ALL_MESSAGES ?? true,
+      enableStreamingCard: parsed.TARS_FEISHU_STREAMING_CARD ?? true,
     },
     ...(hasLlm
       ? {
           llm: {
-            baseUrl: parsed.ZILU_LLM_BASE_URL!,
-            apiKey: parsed.ZILU_LLM_API_KEY!,
-            triageModel: parsed.ZILU_LLM_TRIAGE_MODEL!,
-            decisionModel: parsed.ZILU_LLM_DECISION_MODEL!,
+            baseUrl: parsed.TARS_LLM_BASE_URL!,
+            apiKey: parsed.TARS_LLM_API_KEY!,
+            triageModel: parsed.TARS_LLM_TRIAGE_MODEL!,
+            decisionModel: parsed.TARS_LLM_DECISION_MODEL!,
+            ...(parsed.TARS_LLM_REASONING_EFFORT !== undefined
+              ? { reasoningEffort: parsed.TARS_LLM_REASONING_EFFORT }
+              : {}),
           },
         }
       : {}),
-    ...(parsed.ZILU_POLICY_PATH !== undefined
-      ? { policyPath: parsed.ZILU_POLICY_PATH }
+    ...(parsed.TARS_POLICY_PATH !== undefined
+      ? { policyPath: parsed.TARS_POLICY_PATH }
       : {}),
-    dataDir: parsed.ZILU_DATA_DIR,
-    logLevel: parsed.ZILU_LOG_LEVEL,
+    web: {
+      enabled: parsed.TARS_WEB_ENABLED ?? true,
+      host: parsed.TARS_WEB_HOST,
+      port: parsed.TARS_WEB_PORT,
+      ...(parsed.TARS_WEB_TOKEN !== undefined
+        ? { authToken: parsed.TARS_WEB_TOKEN }
+        : {}),
+    },
+    dataDir: parsed.TARS_DATA_DIR,
+    logLevel: parsed.TARS_LOG_LEVEL,
   };
 }
 
@@ -82,7 +107,7 @@ export function loadRuntimeConfig(
  * Returns a log-safe view of runtime config with secrets redacted.
  */
 export function redactConfigForLog(
-  config: ZiluRuntimeConfig,
+  config: TarsRuntimeConfig,
 ): Record<string, unknown> {
   return {
     feishu: {
@@ -99,9 +124,18 @@ export function redactConfigForLog(
             apiKey: "[REDACTED]",
             triageModel: config.llm.triageModel,
             decisionModel: config.llm.decisionModel,
+            ...(config.llm.reasoningEffort !== undefined
+              ? { reasoningEffort: config.llm.reasoningEffort }
+              : {}),
           },
         }
       : {}),
+    web: {
+      enabled: config.web.enabled,
+      host: config.web.host,
+      port: config.web.port,
+      authToken: config.web.authToken ? "[REDACTED]" : null,
+    },
     ...(config.policyPath !== undefined
       ? { policyPath: config.policyPath }
       : {}),

@@ -185,20 +185,24 @@ export class PolicyGate {
       }
     }
 
-    // 5. Duplicate suppression against recent bot messages in the same thread.
-    const recentSent = await this.outboxStore.listRecentSentActions(scope, 5);
-    const isDuplicate = recentSent.some(
-      (prev) =>
-        computeTextSimilarity(prev.content, action.content) >=
-        this.duplicateThreshold,
-    );
-    if (isDuplicate) {
-      return {
-        outcome: "reject",
-        matchedRule: "duplicate_suppression",
-        reason: "Proposed content is too similar to a recent message in this thread",
-        effectiveDeliveryStyle,
-      };
+    // 5. Duplicate suppression against recent bot messages in the same thread (proactive only;
+    // explicit @-mentions / DMs must never be silently suppressed when teammates re-ask).
+    if (!triggeredByImmediate) {
+      const recentSent = await this.outboxStore.listRecentSentActions(scope, 5);
+      const isDuplicate = recentSent.some(
+        (prev) =>
+          computeTextSimilarity(prev.content, action.content) >=
+          this.duplicateThreshold,
+      );
+      if (isDuplicate) {
+        return {
+          outcome: "reject",
+          matchedRule: "duplicate_suppression",
+          reason:
+            "Proposed content is too similar to a recent message in this thread",
+          effectiveDeliveryStyle,
+        };
+      }
     }
 
     // 6. Dry-run mode records decision without emitting to the IM platform.

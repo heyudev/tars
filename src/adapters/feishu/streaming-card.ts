@@ -98,8 +98,8 @@ export class FeishuStreamingCardSession implements StreamSession {
     this.replyToMessageId = options.replyToMessageId;
     this.replyInThread = options.replyInThread;
     this.clock = options.clock ?? new SystemClock();
-    this.minIntervalMs = options.minIntervalMs ?? 180;
-    this.elementId = options.elementId ?? "zilu_md_body";
+    this.minIntervalMs = options.minIntervalMs ?? 250;
+    this.elementId = options.elementId ?? "tars_md_body";
   }
 
   async open(): Promise<void> {
@@ -241,6 +241,93 @@ export function buildCardKitStreamingSchema(input: {
     schema: "2.0",
     config: {
       streaming_mode: input.streamingMode,
+      update_multi: true,
+    },
+    body: {
+      elements,
+    },
+  };
+}
+
+export function buildOnboardingCardSchema(input: {
+  readonly chatId: string;
+  readonly botName?: string;
+  readonly chatName?: string;
+  readonly historyCount: number;
+  readonly mode: string;
+}): Record<string, unknown> {
+  const botLabel = input.botName?.trim() || "AI 助手";
+  const label = input.chatName ? `「${input.chatName}」` : `本群`;
+  const modeLabel =
+    input.mode === "live"
+      ? "正式模式（live）"
+      : input.mode === "dry_run"
+        ? "试跑模式（dry_run）"
+        : "关闭（off）";
+  const historyNote =
+    input.historyCount > 0
+      ? `已在后台静默同步最近 **${input.historyCount}** 条群消息作为初始上下文，不会主动刷屏。群内任何成员都可以点击下方按钮让我梳理近期未闭环事项与建议。`
+      : "未拉取到入群前历史消息（可能暂无历史记录或受群历史可见性限制），将从后续新消息开始建立上下文。";
+
+  const elements: Array<Record<string, unknown>> = [
+    {
+      tag: "markdown",
+      content: `**${botLabel} 已加入 ${label}**\n\n${historyNote}\n当前运行模式：${modeLabel}。`,
+    },
+    {
+      tag: "column_set",
+      flex_mode: "none",
+      horizontal_spacing: "small",
+      columns: [
+        {
+          tag: "column",
+          width: "auto",
+          elements: [
+            {
+              tag: "button",
+              text: { tag: "plain_text", content: "梳理近期事项与建议" },
+              type: "primary",
+              size: "small",
+              behaviors: [
+                {
+                  type: "callback",
+                  value: {
+                    action: "onboarding_summarize",
+                    target_chat_id: input.chatId,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+        {
+          tag: "column",
+          width: "auto",
+          elements: [
+            {
+              tag: "button",
+              text: { tag: "plain_text", content: "保持静默" },
+              type: "default",
+              size: "small",
+              behaviors: [
+                {
+                  type: "callback",
+                  value: {
+                    action: "onboarding_dismiss",
+                    target_chat_id: input.chatId,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ];
+
+  return {
+    schema: "2.0",
+    config: {
       update_multi: true,
     },
     body: {

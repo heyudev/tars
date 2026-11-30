@@ -50,5 +50,6 @@ export interface UnifiedEvent {
   readonly text?: string;
   readonly emojiType?: string;
   readonly cardActionKey?: string;
+  readonly cardActionValue?: Readonly<Record<string, unknown>>;
   readonly rawPayload?: unknown;
 }

@@ -1,5 +1,5 @@
 {
-  "name": "zilu",
+  "name": "tars",
   "version": "0.0.1",
   "description": "An open-source autonomous teammate for team chat — it knows when to speak, when to act, and when to stay quiet.",
   "license": "Apache-2.0",
@@ -11,12 +11,14 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/heyudev/zilu.git"
+    "url": "https://github.com/heyudev/tars.git"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "start": "node --env-file-if-exists=.env dist/cli.js",
+    "setup:feishu": "node dist/adapters/feishu/setup.js",
     "replay": "node --env-file-if-exists=.env dist/replay/cli.js",
+    "export:wiki": "node --env-file-if-exists=.env dist/web/export-cli.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
     "check:deps": "node scripts/check-dependencies.mjs",

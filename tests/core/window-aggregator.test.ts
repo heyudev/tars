@@ -159,9 +159,9 @@ describe("WindowAggregator & Persistent Debounce Scheduler", () => {
   });
 
   it("isolates threads and preserves pending scheduled tasks across SQLite restarts", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zilu-sched-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tars-sched-"));
     tempDirs.push(dir);
-    const dbPath = path.join(dir, "zilu.db");
+    const dbPath = path.join(dir, "tars.db");
     const clock = new VirtualClock(4_000_000);
 
     const store1 = new SqliteEventStore({ dbPath, clock });

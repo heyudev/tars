@@ -1,6 +1,6 @@
 import {
   VirtualClock,
-  ZiluPipeline,
+  TarsPipeline,
   type ChannelCapabilities,
   type DecisionTraceRecord,
   type ModelClient,
@@ -63,7 +63,7 @@ export async function runHistoricalReplay(
   let actionCounter = 0;
   const allTraces: PipelineEvaluationTrace[] = [];
 
-  const pipeline = new ZiluPipeline({
+  const pipeline = new TarsPipeline({
     channel,
     eventStore: store,
     windowStore: store,

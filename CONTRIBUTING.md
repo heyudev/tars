@@ -1,8 +1,8 @@
-# Contributing to Zilu
+# Contributing to Tars
 
-Thank you for your interest in contributing to Zilu.
+Thank you for your interest in contributing to Tars.
 
-> Zilu is currently in its early design and scaffolding phase. Before opening a large pull request, please open an issue to align on scope and architecture.
+> Tars is currently in its early design and scaffolding phase. Before opening a large pull request, please open an issue to align on scope and architecture.
 
 ## Core Principles for Contributors
 
@@ -23,4 +23,4 @@ Thank you for your interest in contributing to Zilu.
 
 ## License
 
-By contributing to Zilu, you agree that your contributions will be licensed under the [Apache License 2.0](LICENSE).
+By contributing to Tars, you agree that your contributions will be licensed under the [Apache License 2.0](LICENSE).

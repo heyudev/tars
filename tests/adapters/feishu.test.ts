@@ -1,20 +1,26 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  buildOnboardingCardSchema,
   extractFeishuMessageText,
   formatFeishuCardCallbackResponse,
   normalizeBotAddedEvent,
   normalizeCardActionEvent,
+  normalizeHistoryMessageItem,
   normalizeMessageReceiveEvent,
   normalizeReactionCreatedEvent,
   probeFeishuCapabilities,
 } from "../../src/adapters/feishu/index.js";
+import { upsertEnvFile } from "../../src/adapters/feishu/setup.js";
 import {
   loadRuntimeConfig,
   redactConfigForLog,
 } from "../../src/support/config/index.js";
 
 describe("Feishu event normalization", () => {
-  const ctx = { workspaceId: "tenant_1", botOpenId: "ou_zilu_bot" };
+  const ctx = { workspaceId: "tenant_1", botOpenId: "ou_tars_bot" };
 
   it("extracts text across text, post, interactive card, file, and malformed JSON", () => {
     expect(
@@ -72,7 +78,7 @@ describe("Feishu event normalization", () => {
           chat_type: "group",
           message_type: "text",
           content: JSON.stringify({ text: "@_user_1 帮我看下这个报错" }),
-          mentions: [{ key: "@_user_1", id: { open_id: "ou_zilu_bot" } }],
+          mentions: [{ key: "@_user_1", id: { open_id: "ou_tars_bot" } }],
         },
       },
       ctx,
@@ -89,11 +95,11 @@ describe("Feishu event normalization", () => {
     expect(unified?.isDirectMessage).toBe(false);
     expect(unified?.parentMessageId).toBe("om_99");
 
-    // Self-message from Zilu must be dropped to prevent loops.
+    // Self-message from Tars must be dropped to prevent loops.
     const selfMsg = normalizeMessageReceiveEvent(
       {
         event_id: "evt_self",
-        sender: { sender_id: { open_id: "ou_zilu_bot" }, sender_type: "app" },
+        sender: { sender_id: { open_id: "ou_tars_bot" }, sender_type: "app" },
         message: {
           message_id: "om_101",
           chat_id: "oc_dev",
@@ -126,12 +132,12 @@ describe("Feishu event normalization", () => {
     const selfReaction = normalizeReactionCreatedEvent(
       {
         event_id: "evt_r_self",
+        app_id: "cli_test_app",
         message_id: "om_100",
         operator_type: "app",
-        user_id: { open_id: "ou_zilu_bot" },
         reaction_type: { emoji_type: "OnIt" },
       },
-      ctx,
+      { ...ctx, appId: "cli_test_app" },
     );
     expect(selfReaction).toBeNull();
 
@@ -168,6 +174,60 @@ describe("Feishu event normalization", () => {
     );
     expect(added?.kind).toBe("bot.added");
     expect(added?.text).toBe("Release War Room");
+
+    // History message normalization skips deleted and self messages.
+    const histMsg = normalizeHistoryMessageItem(
+      {
+        message_id: "om_hist_1",
+        msg_type: "text",
+        create_time: "1700000001000",
+        chat_id: "oc_new",
+        body: { content: JSON.stringify({ text: "昨天灰度回滚验证未完成" }) },
+        sender: { id: "ou_alice", sender_type: "user" },
+      },
+      "oc_new",
+      ctx,
+    );
+    expect(histMsg?.eventId).toBe("feishu:history:om_hist_1");
+    expect(histMsg?.text).toBe("昨天灰度回滚验证未完成");
+    expect(
+      normalizeHistoryMessageItem(
+        {
+          message_id: "om_hist_deleted",
+          deleted: true,
+          msg_type: "text",
+          body: { content: "{}" },
+        },
+        "oc_new",
+        ctx,
+      ),
+    ).toBeNull();
+    expect(
+      normalizeHistoryMessageItem(
+        {
+          message_id: "om_hist_self",
+          msg_type: "text",
+          body: { content: JSON.stringify({ text: "self" }) },
+          sender: { id: "ou_tars_bot", sender_type: "app" },
+        },
+        "oc_new",
+        ctx,
+      ),
+    ).toBeNull();
+
+    // Onboarding card uses Card 2.0 schema with dynamic bot name and update_multi for all members.
+    const onboardCard = buildOnboardingCardSchema({
+      chatId: "oc_new",
+      botName: "TeamBot",
+      chatName: "Release War Room",
+      historyCount: 18,
+      mode: "live",
+    });
+    expect(onboardCard.schema).toBe("2.0");
+    expect((onboardCard.config as Record<string, unknown>).update_multi).toBe(true);
+    expect(JSON.stringify(onboardCard)).toContain("TeamBot");
+    expect(JSON.stringify(onboardCard)).toContain("onboarding_summarize");
+    expect(JSON.stringify(onboardCard)).toContain("oc_new");
   });
 });
 
@@ -175,7 +235,7 @@ describe("Feishu capability probing & graceful degradation", () => {
   it("downgrades groupAllMessages cleanly when im:message.group_msg is denied", async () => {
     const res = await probeFeishuCapabilities(
       {
-        getBotInfo: async () => ({ openId: "ou_bot", appName: "Zilu" }),
+        getBotInfo: async () => ({ openId: "ou_bot", appName: "Tars" }),
         probeGroupAllMessages: async () => {
           throw { code: 99991672, message: "missing scope im:message.group_msg" };
         },
@@ -213,10 +273,10 @@ describe("Runtime environment config", () => {
     expect(() => loadRuntimeConfig({})).toThrow();
 
     const cfg = loadRuntimeConfig({
-      ZILU_FEISHU_DOMAIN: "lark",
-      ZILU_FEISHU_APP_ID: "cli_test123",
-      ZILU_FEISHU_APP_SECRET: "super_secret_value",
-      ZILU_FEISHU_GROUP_ALL_MESSAGES: "false",
+      TARS_FEISHU_DOMAIN: "lark",
+      TARS_FEISHU_APP_ID: "cli_test123",
+      TARS_FEISHU_APP_SECRET: "super_secret_value",
+      TARS_FEISHU_GROUP_ALL_MESSAGES: "false",
     });
     expect(cfg.feishu.domain).toBe("lark");
     expect(cfg.feishu.expectGroupAllMessages).toBe(false);
@@ -224,5 +284,30 @@ describe("Runtime environment config", () => {
     const serialized = JSON.stringify(redactConfigForLog(cfg));
     expect(serialized).not.toContain("super_secret_value");
     expect(serialized).toContain("[REDACTED]");
+  });
+
+  it("upserts .env entries with 0600 permissions while preserving comments and other keys", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tars-env-"));
+    try {
+      const envPath = path.join(dir, ".env");
+      fs.writeFileSync(
+        envPath,
+        "# Existing comment\nTARS_LLM_BASE_URL=https://example.invalid/v1\nTARS_FEISHU_APP_ID=old_id\n",
+        "utf8",
+      );
+      upsertEnvFile(envPath, {
+        TARS_FEISHU_APP_ID: "cli_new123",
+        TARS_FEISHU_APP_SECRET: "sec_new456",
+      });
+
+      const content = fs.readFileSync(envPath, "utf8");
+      expect(content).toContain("# Existing comment");
+      expect(content).toContain("TARS_LLM_BASE_URL=https://example.invalid/v1");
+      expect(content).toContain("TARS_FEISHU_APP_ID=cli_new123");
+      expect(content).toContain("TARS_FEISHU_APP_SECRET=sec_new456");
+      expect(content).not.toContain("old_id");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

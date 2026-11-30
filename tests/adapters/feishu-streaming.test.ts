@@ -80,7 +80,7 @@ describe("FeishuStreamingCardSession", () => {
     });
 
     const schema = buildCardKitStreamingSchema({
-      elementId: "zilu_md_body",
+      elementId: "tars_md_body",
       content: "**排查完成**",
       streamingMode: false,
       attachFeedbackBar: true,

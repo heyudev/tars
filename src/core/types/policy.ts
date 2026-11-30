@@ -9,6 +9,46 @@ export const RoleProfileSchema = z.enum([
 ]);
 export type RoleProfile = z.infer<typeof RoleProfileSchema>;
 
+export const ReplyModeSchema = z.enum(["quote", "thread"]);
+export type ReplyMode = z.infer<typeof ReplyModeSchema>;
+
+export const ProactiveLevelSchema = z.enum(["quiet", "balanced", "proactive"]);
+export type ProactiveLevel = z.infer<typeof ProactiveLevelSchema>;
+
+export const MemorySpacePolicySchema = z.object({
+  /** Run silent background extraction to capture entities, relations, matters, and knowledge. */
+  ambientCollect: z.boolean().default(true),
+  /** Shared knowledge spaces this chat is permitted to read cross-chat context from. */
+  readableSpaces: z.array(z.string().min(1)).default(["default"]),
+  /**
+   * Shared knowledge space this chat publishes cross-chat facts into (null = strictly private to this chat).
+   */
+  publishSpace: z.string().min(1).nullable().default("default"),
+  /** Default visibility when storing extracted facts from this chat. */
+  defaultVisibility: z.enum(["chat", "shared"]).default("shared"),
+});
+export type MemorySpacePolicy = z.infer<typeof MemorySpacePolicySchema>;
+
+export const OnboardingCardTargetSchema = z.enum(["none", "dm_inviter", "chat"]);
+export type OnboardingCardTarget = z.infer<typeof OnboardingCardTargetSchema>;
+
+export const OnJoinPolicySchema = z.object({
+  /** Silently fetch recent chat history into local event store when bot joins an enabled chat. */
+  backfillHistory: z.boolean().default(true),
+  /** Max number of recent messages to pull on join (1..200, default 50). */
+  historyLimit: z.number().int().min(1).max(200).default(50),
+  /** Lookback window in hours for join history backfill (default 72h = 3 days). */
+  historyLookbackHours: z.number().int().min(1).max(720).default(72),
+  /**
+   * Where to send the compact onboarding card offering an opt-in "summarize history" button:
+   * - "chat" (default): post a compact card directly in the group so any member can click it
+   * - "dm_inviter": DM only the teammate who added the bot
+   * - "none": stay completely silent (backfill context only)
+   */
+  onboardingCard: OnboardingCardTargetSchema.default("chat"),
+});
+export type OnJoinPolicy = z.infer<typeof OnJoinPolicySchema>;
+
 export const QuietHoursSchema = z.object({
   /** IANA timezone or fixed UTC offset label (currently evaluated in UTC if unsupported). */
   timezone: z.string().min(1).default("Asia/Shanghai"),
@@ -56,6 +96,12 @@ export type StaticContext = z.infer<typeof StaticContextSchema>;
 
 export const PolicyDefaultsSchema = z.object({
   mode: ChatRunModeSchema.default("dry_run"),
+  /** "quote" replies in main chat with quote (continuing existing threads); "thread" always creates/uses threads. */
+  replyMode: ReplyModeSchema.default("quote"),
+  /** Controls how proactively Tars offers suggestions on related & tangential observations. */
+  proactiveLevel: ProactiveLevelSchema.default("balanced"),
+  onJoin: OnJoinPolicySchema.default({}),
+  memorySpaces: MemorySpacePolicySchema.default({}),
   quietHours: QuietHoursSchema.nullable().default(null),
   debounce: DebouncePolicySchema.default({}),
   rateLimits: RateLimitPolicySchema.default({}),
@@ -72,6 +118,10 @@ export const ChatPolicyOverrideSchema = z.object({
   name: z.string().min(1).optional(),
   enabled: z.boolean().default(true),
   mode: ChatRunModeSchema.optional(),
+  replyMode: ReplyModeSchema.optional(),
+  proactiveLevel: ProactiveLevelSchema.optional(),
+  onJoin: OnJoinPolicySchema.partial().optional(),
+  memorySpaces: MemorySpacePolicySchema.partial().optional(),
   profiles: z
     .array(RoleProfileSchema)
     .default(["general_discussion", "project_followup", "tech_support"]),
@@ -97,6 +147,10 @@ export interface EffectiveChatPolicy {
   readonly name?: string;
   readonly enabled: boolean;
   readonly mode: PolicyDefaults["mode"];
+  readonly replyMode: ReplyMode;
+  readonly proactiveLevel: ProactiveLevel;
+  readonly onJoin: OnJoinPolicy;
+  readonly memorySpaces: MemorySpacePolicy;
   readonly profiles: readonly RoleProfile[];
   readonly quietHours: QuietHours | null;
   readonly debounce: DebouncePolicy;
@@ -121,6 +175,10 @@ export function resolveEffectiveChatPolicy(
       chatId,
       enabled: false,
       mode: "off",
+      replyMode: policy.defaults.replyMode,
+      proactiveLevel: policy.defaults.proactiveLevel,
+      onJoin: policy.defaults.onJoin,
+      memorySpaces: policy.defaults.memorySpaces,
       profiles: [],
       quietHours: policy.defaults.quietHours,
       debounce: policy.defaults.debounce,
@@ -144,6 +202,37 @@ export function resolveEffectiveChatPolicy(
     ...(override.name !== undefined ? { name: override.name } : {}),
     enabled: override.enabled,
     mode: override.mode ?? policy.defaults.mode,
+    replyMode: override.replyMode ?? policy.defaults.replyMode,
+    proactiveLevel:
+      override.proactiveLevel ?? policy.defaults.proactiveLevel,
+    onJoin: {
+      backfillHistory:
+        override.onJoin?.backfillHistory ??
+        policy.defaults.onJoin.backfillHistory,
+      historyLimit:
+        override.onJoin?.historyLimit ?? policy.defaults.onJoin.historyLimit,
+      historyLookbackHours:
+        override.onJoin?.historyLookbackHours ??
+        policy.defaults.onJoin.historyLookbackHours,
+      onboardingCard:
+        override.onJoin?.onboardingCard ??
+        policy.defaults.onJoin.onboardingCard,
+    },
+    memorySpaces: {
+      ambientCollect:
+        override.memorySpaces?.ambientCollect ??
+        policy.defaults.memorySpaces.ambientCollect,
+      readableSpaces:
+        override.memorySpaces?.readableSpaces ??
+        policy.defaults.memorySpaces.readableSpaces,
+      publishSpace:
+        override.memorySpaces?.publishSpace !== undefined
+          ? override.memorySpaces.publishSpace
+          : policy.defaults.memorySpaces.publishSpace,
+      defaultVisibility:
+        override.memorySpaces?.defaultVisibility ??
+        policy.defaults.memorySpaces.defaultVisibility,
+    },
     profiles: override.profiles,
     quietHours:
       override.quietHours !== undefined

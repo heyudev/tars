@@ -20,6 +20,7 @@ export interface ExecuteActionInput {
   readonly snapshotAtMs: number;
   readonly triggeredByImmediate: boolean;
   readonly replyToMessageId?: string;
+  readonly replyInThread?: boolean;
   /** Optional prompt messages used when streaming long replies via ModelClient.generateStream. */
   readonly streamMessages?: readonly ModelMessage[];
   readonly streamTimeoutMs?: number;
@@ -169,6 +170,9 @@ export class ActionExecutor {
           ...(input.replyToMessageId !== undefined
             ? { replyToMessageId: input.replyToMessageId }
             : {}),
+          ...(input.replyInThread !== undefined
+            ? { replyInThread: input.replyInThread }
+            : {}),
         });
 
         const sentAtMs = this.clock.nowMs();
@@ -224,6 +228,9 @@ export class ActionExecutor {
         ...(input.replyToMessageId !== undefined
           ? { replyToMessageId: input.replyToMessageId }
           : {}),
+        ...(input.replyInThread !== undefined
+          ? { replyInThread: input.replyInThread }
+          : {}),
       });
 
       let fullText = "";
@@ -231,7 +238,7 @@ export class ActionExecutor {
         for await (const delta of this.modelClient.generateStream({
           tier: "decision",
           messages: input.streamMessages,
-          timeoutMs: input.streamTimeoutMs ?? 30_000,
+          timeoutMs: input.streamTimeoutMs ?? 120_000,
         })) {
           fullText += delta;
           await session.pushDelta(delta);
@@ -252,6 +259,7 @@ export class ActionExecutor {
       await this.outboxStore.updateActionStatus(record.actionId, {
         status: "sent",
         updatedAtMs: sentAtMs,
+        content: fullText,
         sentAtMs,
         externalMessageId: finalized.messageId,
       });

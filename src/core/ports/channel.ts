@@ -4,7 +4,7 @@ import type {
   Scope,
   UnifiedEvent,
 } from "../types/primitives.js";
-import type { ProposedAction } from "../types/decision.js";
+import type { ChatRunMode, ProposedAction } from "../types/decision.js";
 
 /**
  * Optimistic acknowledgement returned synchronously for interactive card callbacks
@@ -37,6 +37,7 @@ export interface SendActionInput {
   readonly scope: Scope;
   readonly action: ProposedAction;
   readonly replyToMessageId?: string;
+  readonly replyInThread?: boolean;
 }
 
 export interface SendActionResult {
@@ -48,6 +49,8 @@ export type EventHandler = (event: UnifiedEvent) => Promise<CardActionAck | void
 export interface ChannelAdapter {
   readonly kind: ChannelKind;
   getCapabilities(): ChannelCapabilities;
+  /** Returns the bot's display name configured on the IM platform (e.g. Feishu app_name). */
+  getBotDisplayName?(): string | undefined;
   start(onEvent: EventHandler): Promise<void>;
   stop(): Promise<void>;
   addReaction?(messageId: string, emojiType: string): Promise<void>;
@@ -56,5 +59,27 @@ export interface ChannelAdapter {
     readonly actionId: string;
     readonly scope: Scope;
     readonly replyToMessageId?: string;
+    readonly replyInThread?: boolean;
   }): Promise<StreamSession>;
+  /**
+   * Fetches recent message history for a chat (oldest -> newest) for silent cold-start context.
+   * Channels or permissions that do not allow history reading may omit this or return [].
+   */
+  fetchRecentHistory?(input: {
+    readonly scope: Scope;
+    readonly limit: number;
+    readonly sinceMs?: number;
+  }): Promise<UnifiedEvent[]>;
+  /**
+   * Sends a compact onboarding card with an opt-in "summarize recent history" callback button.
+   */
+  sendOnboardingCard?(input: {
+    readonly scope: Scope;
+    readonly targetKind: "chat" | "dm";
+    readonly targetId: string;
+    readonly botName?: string;
+    readonly chatName?: string;
+    readonly historyCount: number;
+    readonly mode: ChatRunMode;
+  }): Promise<SendActionResult>;
 }

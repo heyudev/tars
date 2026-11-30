@@ -1,6 +1,6 @@
 # Security Policy
 
-Zilu processes live team conversations and can execute actions in your workspace IM. Security and data boundaries are treated as core product requirements.
+Tars processes live team conversations and can execute actions in your workspace IM. Security and data boundaries are treated as core product requirements.
 
 ## Reporting a Vulnerability
 
@@ -14,9 +14,9 @@ Instead, report them privately via GitHub Security Advisories on this repository
 
 ## Scope & Threat Model Notes
 
-Key security boundaries in Zilu include:
+Key security boundaries in Tars include:
 
 - **Untrusted chat input (prompt injection):** Group messages, cards, and documents are untrusted data. Deterministic policy gates — not prompts — enforce channel allowlists, action tiers (L1/L2), rate limits, and confirmation checks.
 - **Workspace and chat isolation:** Context and memory queries are scoped by workspace, channel, and chat to prevent cross-chat leakage.
-- **Self-hosted data ownership:** Zilu sends no telemetry by default. Chat content is only transmitted to the IM platform and the model provider configured by the deployer.
+- **Self-hosted data ownership:** Tars sends no telemetry by default. Chat content is only transmitted to the IM platform and the model provider configured by the deployer.
 - **Credentials:** App secrets and API keys must be supplied via environment variables or mounted secret files, never committed to source control.

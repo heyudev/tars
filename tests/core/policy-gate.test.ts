@@ -152,7 +152,7 @@ describe("PolicyGate", () => {
       expect(vCooldown.outcome).toBe("reject");
       expect(vCooldown.matchedRule).toBe("thread_cooldown");
 
-      // After cooldown, identical/near-duplicate text -> rejected by duplicate suppression.
+      // After cooldown, identical/near-duplicate text -> rejected for proactive actions...
       clock.setMs(startMs + 120_000);
       const vDup = await gate.evaluate({
         scope,
@@ -166,6 +166,19 @@ describe("PolicyGate", () => {
       });
       expect(vDup.outcome).toBe("reject");
       expect(vDup.matchedRule).toBe("duplicate_suppression");
+
+      // ...but explicit @-mention / DM re-asking the same question must NOT be suppressed.
+      const vSummonDup = await gate.evaluate({
+        scope,
+        policy,
+        capabilities: fullCapabilities,
+        action: {
+          ...sampleL1Action,
+          content: "请先检查 Redis 内存上限和近期大 key 变更！",
+        },
+        triggeredByImmediate: true,
+      });
+      expect(vSummonDup.outcome).toBe("allow");
 
       // Token budget exhausted -> rejected for proactive actions.
       await store.recordTokenUsage({

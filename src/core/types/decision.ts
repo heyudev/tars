@@ -52,8 +52,8 @@ export const DecisionOutputSchema = z
     decision: z.enum(["act", "observe", "ignore"]),
     summary: z.string().min(1),
     assessment: DecisionAssessmentSchema,
-    evidence: z.array(z.string().min(1)),
-    actions: z.array(ProposedActionSchema),
+    evidence: z.array(z.string().min(1)).default([]),
+    actions: z.array(ProposedActionSchema).default([]),
     revisitAfterSec: z.number().int().positive().nullable().default(null),
   })
   .superRefine((val, ctx) => {

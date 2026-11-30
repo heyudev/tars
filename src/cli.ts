@@ -2,7 +2,7 @@ import path from "node:path";
 import {
   EventIngestor,
   PolicyConfigSchema,
-  ZiluPipeline,
+  TarsPipeline,
   type PolicyConfig,
 } from "./core/index.js";
 import { FeishuAdapter } from "./adapters/feishu/index.js";
@@ -16,11 +16,12 @@ import {
   acquireInstanceLock,
   SqliteEventStore,
 } from "./support/storage/index.js";
+import { startWebConsole, type WebConsoleHandle } from "./web/server.js";
 
 async function main(): Promise<void> {
   const config = loadRuntimeConfig(process.env);
   const lock = acquireInstanceLock(config.dataDir);
-  const dbPath = path.join(config.dataDir, "zilu.db");
+  const dbPath = path.join(config.dataDir, "tars.db");
   const store = new SqliteEventStore({ dbPath });
 
   let currentPolicy: PolicyConfig = PolicyConfigSchema.parse({});
@@ -55,15 +56,17 @@ async function main(): Promise<void> {
 
   if (config.llm) {
     const modelClient = new OpenAICompatibleModelClient(config.llm);
-    const pipeline = new ZiluPipeline({
+    const pipeline = new TarsPipeline({
       channel: adapter,
       eventStore: store,
       windowStore: store,
       outboxStore: store,
       traceStore: store,
+      memoryStore: store,
       modelClient,
       getPolicy: () => currentPolicy,
       getPolicySha256: () => currentPolicySha256,
+      fastStreamDirectSummons: true,
       onTrace: (trace) => {
         console.info(
           JSON.stringify({
@@ -86,9 +89,35 @@ async function main(): Promise<void> {
             event: "chat.unlisted",
             chatId,
             kind,
-            hint: "Add this chatId under chats in your policy file to enable Zilu in this group",
+            hint: "Add this chatId under chats in your policy file to enable Tars in this group",
           }),
         );
+      },
+      onBotJoined: (info) => {
+        console.info(
+          JSON.stringify({
+            event: "bot.joined",
+            ...info,
+          }),
+        );
+      },
+      onAmbientCollected: ({ chatId, result }) => {
+        if (
+          result.entitiesUpserted > 0 ||
+          result.memoriesUpserted > 0 ||
+          result.error
+        ) {
+          console.info(
+            JSON.stringify({
+              event: "memory.ambient_collected",
+              chatId,
+              entities: result.entitiesUpserted,
+              relations: result.relationsUpserted,
+              memories: result.memoriesUpserted,
+              ...(result.error ? { error: result.error } : {}),
+            }),
+          );
+        }
       },
       onError: (err, context) => {
         console.error(
@@ -128,8 +157,8 @@ async function main(): Promise<void> {
   } else {
     console.warn(
       JSON.stringify({
-        event: "zilu.ingest_only_mode",
-        reason: "ZILU_LLM_* not configured; persisting events only.",
+        event: "tars.ingest_only_mode",
+        reason: "TARS_LLM_* not configured; persisting events only.",
       }),
     );
     const ingestor = new EventIngestor({
@@ -153,16 +182,21 @@ async function main(): Promise<void> {
     flushFn = () => ingestor.flushPending();
   }
 
+  let webConsole: WebConsoleHandle | null = null;
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.info(JSON.stringify({ event: "zilu.stopping", signal }));
+    console.info(JSON.stringify({ event: "tars.stopping", signal }));
     if (schedulerTimer) {
       clearInterval(schedulerTimer);
       schedulerTimer = null;
     }
     try {
+      if (webConsole) {
+        await webConsole.close();
+        webConsole = null;
+      }
       await adapter.stop();
       await flushFn();
     } finally {
@@ -181,18 +215,40 @@ async function main(): Promise<void> {
 
   console.info(
     JSON.stringify({
-      event: "zilu.starting",
+      event: "tars.starting",
       config: redactConfigForLog(config),
     }),
   );
 
   await adapter.start(handleEventFn);
 
+  if (config.web.enabled) {
+    webConsole = await startWebConsole({
+      store,
+      getPolicy: () => currentPolicy,
+      getBotName: () => adapter.getBotDisplayName(),
+      host: config.web.host,
+      port: config.web.port,
+      ...(config.web.authToken !== undefined
+        ? { authToken: config.web.authToken }
+        : {}),
+    });
+    console.info(
+      JSON.stringify({
+        event: "tars.web.started",
+        url: webConsole.url,
+        authProtected: Boolean(config.web.authToken),
+      }),
+    );
+  }
+
   console.info(
     JSON.stringify({
-      event: "zilu.started",
+      event: "tars.started",
       capabilities: adapter.getCapabilities(),
       botOpenId: adapter.getBotInfo().openId ?? null,
+      botName: adapter.getBotDisplayName() ?? null,
+      webUrl: webConsole?.url ?? null,
     }),
   );
 }
@@ -200,7 +256,7 @@ async function main(): Promise<void> {
 main().catch((err: unknown) => {
   console.error(
     JSON.stringify({
-      event: "zilu.fatal",
+      event: "tars.fatal",
       error: err instanceof Error ? err.message : String(err),
     }),
   );

@@ -2,6 +2,20 @@
   "version": "1",
   "defaults": {
     "mode": "dry_run",
+    "replyMode": "quote",
+    "proactiveLevel": "balanced",
+    "onJoin": {
+      "backfillHistory": true,
+      "historyLimit": 50,
+      "historyLookbackHours": 72,
+      "onboardingCard": "chat"
+    },
+    "memorySpaces": {
+      "ambientCollect": true,
+      "readableSpaces": ["default"],
+      "publishSpace": "default",
+      "defaultVisibility": "shared"
+    },
     "quietHours": {
       "timezone": "Asia/Shanghai",
       "startHour": 22,

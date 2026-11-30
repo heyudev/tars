@@ -6,6 +6,7 @@ import type {
 
 export interface FeishuNormalizeContext {
   readonly workspaceId: string;
+  readonly appId?: string;
   readonly botOpenId?: string;
 }
 
@@ -47,6 +48,7 @@ export interface FeishuMessageReceivePayload {
 export interface FeishuReactionCreatedPayload {
   readonly event_id?: string;
   readonly tenant_key?: string;
+  readonly app_id?: string;
   readonly message_id?: string;
   readonly chat_id?: string;
   readonly operator_type?: string;
@@ -248,7 +250,7 @@ export function normalizeMessageReceiveEvent(
     payload.sender?.sender_id?.user_id ??
     "unknown";
 
-  // Prevent self-loops by ignoring messages sent by Zilu itself.
+  // Prevent self-loops by ignoring messages sent by Tars itself.
   if (ctx.botOpenId && senderOpenId === ctx.botOpenId) {
     return null;
   }
@@ -306,13 +308,14 @@ export function normalizeReactionCreatedEvent(
     payload.user_id?.user_id ??
     "unknown";
 
-  // Ignore Zilu's own acknowledgement reactions.
-  if (
-    payload.operator_type === "app" &&
-    ctx.botOpenId &&
-    operatorOpenId === ctx.botOpenId
-  ) {
-    return null;
+  // Ignore Tars's own acknowledgement reactions (Feishu omits user_id when operator_type === "app").
+  if (payload.operator_type === "app") {
+    const isSelfApp =
+      (ctx.appId !== undefined && payload.app_id === ctx.appId) ||
+      (ctx.botOpenId !== undefined && operatorOpenId === ctx.botOpenId);
+    if (isSelfApp) {
+      return null;
+    }
   }
 
   const occurredAtMs = parseTimestampMs(payload.action_time, nowMs);
@@ -377,7 +380,80 @@ export function normalizeCardActionEvent(
     },
     messageId,
     cardActionKey: actionKey,
+    ...(actionVal ? { cardActionValue: actionVal } : {}),
     rawPayload: payload,
+  };
+}
+
+export interface FeishuHistoryMessageItem {
+  readonly message_id?: string;
+  readonly root_id?: string;
+  readonly parent_id?: string;
+  readonly thread_id?: string;
+  readonly msg_type?: string;
+  readonly create_time?: string;
+  readonly deleted?: boolean;
+  readonly chat_id?: string;
+  readonly body?: { readonly content?: string };
+  readonly sender?: {
+    readonly id?: string;
+    readonly id_type?: string;
+    readonly sender_type?: string;
+  };
+  readonly mentions?: readonly FeishuMention[];
+}
+
+export function normalizeHistoryMessageItem(
+  item: FeishuHistoryMessageItem,
+  chatId: string,
+  ctx: FeishuNormalizeContext,
+  nowMs: number = Date.now(),
+): UnifiedEvent | null {
+  if (!item.message_id || item.deleted) return null;
+
+  const senderId = item.sender?.id ?? "unknown";
+  if (
+    (ctx.botOpenId && senderId === ctx.botOpenId) ||
+    (ctx.appId && senderId === ctx.appId)
+  ) {
+    return null;
+  }
+
+  const threadId = item.thread_id ?? item.root_id;
+  const scope: Scope = threadId
+    ? {
+        workspaceId: ctx.workspaceId,
+        channel: "feishu",
+        chatId: item.chat_id ?? chatId,
+        threadId,
+      }
+    : {
+        workspaceId: ctx.workspaceId,
+        channel: "feishu",
+        chatId: item.chat_id ?? chatId,
+      };
+
+  const text = extractFeishuMessageText(item.msg_type, item.body?.content);
+  const mentions = item.mentions ?? [];
+  const mentionsBot =
+    ctx.botOpenId !== undefined &&
+    mentions.some((m) => m.id?.open_id === ctx.botOpenId);
+
+  return {
+    eventId: `feishu:history:${item.message_id}`,
+    kind: "message.received",
+    occurredAtMs: parseTimestampMs(item.create_time, nowMs),
+    scope,
+    actor: {
+      id: senderId,
+      kind: item.sender?.sender_type === "app" ? "bot" : "user",
+    },
+    messageId: item.message_id,
+    ...(item.parent_id ? { parentMessageId: item.parent_id } : {}),
+    mentionsBot,
+    isDirectMessage: false,
+    text,
+    rawPayload: item,
   };
 }
 

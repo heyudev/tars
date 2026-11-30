@@ -38,9 +38,9 @@ describe("SqliteEventStore", () => {
   });
 
   it("deduplicates repeated platform events atomically and across restarts", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zilu-sqlite-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tars-sqlite-"));
     tempDirs.push(dir);
-    const dbPath = path.join(dir, "zilu.db");
+    const dbPath = path.join(dir, "tars.db");
     const clock = new VirtualClock(1_700_000_000_000);
 
     const store1 = new SqliteEventStore({ dbPath, clock });
@@ -139,7 +139,7 @@ describe("acquireInstanceLock", () => {
   });
 
   it("blocks a second concurrent instance and releases cleanly", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zilu-lock-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tars-lock-"));
     tempDirs.push(dir);
 
     const handle = acquireInstanceLock(dir);
@@ -153,9 +153,9 @@ describe("acquireInstanceLock", () => {
   });
 
   it("recovers automatically from a stale lock left by a dead PID", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zilu-stale-lock-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tars-stale-lock-"));
     tempDirs.push(dir);
-    const lockPath = path.join(dir, "zilu.lock");
+    const lockPath = path.join(dir, "tars.lock");
     fs.writeFileSync(
       lockPath,
       JSON.stringify({ pid: 999_999, startedAt: "2020-01-01T00:00:00.000Z" }),

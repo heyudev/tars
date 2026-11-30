@@ -6,11 +6,14 @@ import type {
   TokenUsage,
 } from "../../core/index.js";
 
+export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high";
+
 export interface OpenAICompatibleConfig {
   readonly baseUrl: string;
   readonly apiKey: string;
   readonly triageModel: string;
   readonly decisionModel: string;
+  readonly reasoningEffort?: ReasoningEffort;
   readonly maxRetries?: number;
   readonly fetchImpl?: typeof fetch;
 }
@@ -45,6 +48,7 @@ export class OpenAICompatibleModelClient implements ModelClient {
   private readonly apiKey: string;
   private readonly triageModel: string;
   private readonly decisionModel: string;
+  private readonly reasoningEffort: ReasoningEffort | undefined;
   private readonly maxRetries: number;
   private readonly fetchImpl: typeof fetch;
 
@@ -53,6 +57,7 @@ export class OpenAICompatibleModelClient implements ModelClient {
     this.apiKey = config.apiKey;
     this.triageModel = config.triageModel;
     this.decisionModel = config.decisionModel;
+    this.reasoningEffort = config.reasoningEffort;
     this.maxRetries = config.maxRetries ?? 1;
     this.fetchImpl = config.fetchImpl ?? globalThis.fetch;
   }
@@ -91,6 +96,9 @@ export class OpenAICompatibleModelClient implements ModelClient {
               messages: input.messages,
               temperature: 0.1,
               response_format: { type: "json_object" },
+              ...(this.reasoningEffort !== undefined
+                ? { reasoning_effort: this.reasoningEffort }
+                : {}),
             }),
             signal: AbortSignal.timeout(remainingMs),
           },
@@ -130,7 +138,10 @@ export class OpenAICompatibleModelClient implements ModelClient {
         const isAbort =
           err instanceof Error &&
           (err.name === "TimeoutError" || err.name === "AbortError");
-        if (isAbort || attempt >= this.maxRetries) {
+        const isParseOrSchema =
+          err instanceof SyntaxError ||
+          (err instanceof Error && err.name === "ZodError");
+        if (isAbort || isParseOrSchema || attempt >= this.maxRetries) {
           throw err;
         }
       }
@@ -157,6 +168,9 @@ export class OpenAICompatibleModelClient implements ModelClient {
         model,
         messages: input.messages,
         stream: true,
+        ...(this.reasoningEffort !== undefined
+          ? { reasoning_effort: this.reasoningEffort }
+          : {}),
       }),
       signal: AbortSignal.timeout(input.timeoutMs),
     });

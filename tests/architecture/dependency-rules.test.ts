@@ -21,7 +21,7 @@ describe("architecture dependency boundaries", () => {
   });
 
   function createFixture(files: Record<string, string>): string {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zilu-dep-check-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tars-dep-check-"));
     tempDirs.push(dir);
     for (const [relPath, content] of Object.entries(files)) {
       const fullPath = path.join(dir, relPath);

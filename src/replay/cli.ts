@@ -93,13 +93,13 @@ async function handleRun(flags: Record<string, string>): Promise<void> {
     ) as RecordedResponseEntry[];
     modelClient = new RecordedModelClient(entries);
   } else if (mode === "live") {
-    const baseUrl = process.env["ZILU_LLM_BASE_URL"];
-    const apiKey = process.env["ZILU_LLM_API_KEY"];
-    const triageModel = process.env["ZILU_LLM_TRIAGE_MODEL"];
-    const decisionModel = process.env["ZILU_LLM_DECISION_MODEL"];
+    const baseUrl = process.env["TARS_LLM_BASE_URL"];
+    const apiKey = process.env["TARS_LLM_API_KEY"];
+    const triageModel = process.env["TARS_LLM_TRIAGE_MODEL"];
+    const decisionModel = process.env["TARS_LLM_DECISION_MODEL"];
     if (!baseUrl || !apiKey || !triageModel || !decisionModel) {
       throw new Error(
-        "Live replay requires ZILU_LLM_BASE_URL, ZILU_LLM_API_KEY, ZILU_LLM_TRIAGE_MODEL, and ZILU_LLM_DECISION_MODEL",
+        "Live replay requires TARS_LLM_BASE_URL, TARS_LLM_API_KEY, TARS_LLM_TRIAGE_MODEL, and TARS_LLM_DECISION_MODEL",
       );
     }
     modelClient = new OpenAICompatibleModelClient({
@@ -147,7 +147,7 @@ async function main(): Promise<void> {
     return;
   }
   console.error(
-    "Usage:\n  zilu-replay export-redacted --db <zilu.db> --out <events.jsonl> [--chat <chatId>] [--sensitive-terms a,b]\n  zilu-replay run --events <events.jsonl> --policy <policy.json> --mode recorded|live [--recorded <responses.json>] [--labels <labels.jsonl>]",
+    "Usage:\n  tars-replay export-redacted --db <tars.db> --out <events.jsonl> [--chat <chatId>] [--sensitive-terms a,b]\n  tars-replay run --events <events.jsonl> --policy <policy.json> --mode recorded|live [--recorded <responses.json>] [--labels <labels.jsonl>]",
   );
   process.exit(2);
 }

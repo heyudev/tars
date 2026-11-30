@@ -47,14 +47,14 @@ function readHolderPid(lockPath: string): number | null {
 
 /**
  * Acquires an exclusive single-instance lock file under `dataDir`.
- * Prevents accidentally starting two SQLite-backed Zilu processes against the same data directory.
+ * Prevents accidentally starting two SQLite-backed Tars processes against the same data directory.
  */
 export function acquireInstanceLock(
   dataDir: string,
   options?: { readonly lockFileName?: string; readonly pid?: number },
 ): InstanceLockHandle {
   fs.mkdirSync(dataDir, { recursive: true });
-  const lockPath = path.join(dataDir, options?.lockFileName ?? "zilu.lock");
+  const lockPath = path.join(dataDir, options?.lockFileName ?? "tars.lock");
   const pid = options?.pid ?? process.pid;
 
   const tryCreate = (): void => {
@@ -86,7 +86,7 @@ export function acquireInstanceLock(
         if ((retryErr as NodeJS.ErrnoException).code === "EEXIST") {
           const nextHolder = readHolderPid(lockPath);
           throw new InstanceLockError(
-            `Another Zilu instance holds the lock at ${lockPath} (pid=${String(nextHolder)})`,
+            `Another Tars instance holds the lock at ${lockPath} (pid=${String(nextHolder)})`,
             lockPath,
             nextHolder,
           );
@@ -95,7 +95,7 @@ export function acquireInstanceLock(
       }
     } else {
       throw new InstanceLockError(
-        `Another Zilu instance holds the lock at ${lockPath} (pid=${String(holderPid)})`,
+        `Another Tars instance holds the lock at ${lockPath} (pid=${String(holderPid)})`,
         lockPath,
         holderPid,
       );
