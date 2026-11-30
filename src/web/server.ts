@@ -246,6 +246,47 @@ export async function dispatchWebConsoleRequest(
       (m) => m.trustState === "disputed" && m.lifecycleState === "active",
     ).length;
 
+    const chatMap = new Map<
+      string,
+      {
+        chatId: string;
+        name: string;
+        enabled: boolean;
+        mode: string;
+        proactiveLevel: string;
+        readableSpaces: readonly string[];
+      }
+    >();
+    for (const [chatId, cfg] of Object.entries(policy.chats)) {
+      if (hideDm && dmChatIdSet.has(chatId)) continue;
+      chatMap.set(chatId, {
+        chatId,
+        name: cfg.name ?? chatId,
+        enabled: cfg.enabled,
+        mode: cfg.mode ?? policy.defaults.mode,
+        proactiveLevel: cfg.proactiveLevel ?? policy.defaults.proactiveLevel,
+        readableSpaces:
+          cfg.memorySpaces?.readableSpaces ??
+          policy.defaults.memorySpaces.readableSpaces,
+      });
+    }
+    if (policy.defaults.allowUnlistedGroups) {
+      for (const e of graph.entities) {
+        if (e.kind !== "chat") continue;
+        const cid = e.originChatId;
+        if (!cid || cid === "manual" || chatMap.has(cid)) continue;
+        if (hideDm && dmChatIdSet.has(cid)) continue;
+        chatMap.set(cid, {
+          chatId: cid,
+          name: e.canonicalName || cid,
+          enabled: true,
+          mode: policy.defaults.mode,
+          proactiveLevel: policy.defaults.proactiveLevel,
+          readableSpaces: policy.defaults.memorySpaces.readableSpaces,
+        });
+      }
+    }
+
     return jsonResp(200, {
       botName: options.getBotName?.() ?? "Tars",
       dmPrivacyGuard: {
@@ -262,18 +303,7 @@ export async function dispatchWebConsoleRequest(
         corrections: corrections.length,
       },
       spaces: [...spaces].sort(),
-      chats: Object.entries(policy.chats)
-        .filter(([chatId]) => !hideDm || !dmChatIdSet.has(chatId))
-        .map(([chatId, cfg]) => ({
-          chatId,
-          name: cfg.name ?? chatId,
-          enabled: cfg.enabled,
-          mode: cfg.mode ?? policy.defaults.mode,
-          proactiveLevel: cfg.proactiveLevel ?? policy.defaults.proactiveLevel,
-          readableSpaces:
-            cfg.memorySpaces?.readableSpaces ??
-            policy.defaults.memorySpaces.readableSpaces,
-        })),
+      chats: [...chatMap.values()],
     });
   }
 

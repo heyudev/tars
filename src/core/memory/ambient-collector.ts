@@ -548,7 +548,7 @@ export class AmbientCollector {
             ? { chatName: input.policy.name }
             : {}),
           nowMs,
-          events: substantive.slice(-15),
+          events: substantive.slice(-40),
           existingContext,
         }),
         schema: AmbientExtractionOutputSchema,

@@ -2,12 +2,13 @@
   "version": "1",
   "defaults": {
     "mode": "dry_run",
+    "allowUnlistedGroups": false,
     "replyMode": "quote",
     "proactiveLevel": "balanced",
     "onJoin": {
       "backfillHistory": true,
-      "historyLimit": 50,
-      "historyLookbackHours": 72,
+      "historyLimit": 150,
+      "historyLookbackHours": 168,
       "onboardingCard": "chat"
     },
     "memorySpaces": {

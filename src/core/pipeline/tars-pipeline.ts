@@ -345,7 +345,12 @@ export class TarsPipeline {
 
     // Silently seed the knowledge graph from backfilled history (no group messages sent).
     if (this.ambientCollector && backfilledEvents.length > 0) {
-      void this.runAmbientCollect(event.scope, backfilledEvents, chatPolicy);
+      const resolvedName = event.text ?? chatPolicy.name;
+      const collectPolicy =
+        resolvedName !== undefined
+          ? { ...chatPolicy, name: resolvedName }
+          : chatPolicy;
+      void this.runAmbientCollect(event.scope, backfilledEvents, collectPolicy);
     }
 
     let onboardingCardSent = false;

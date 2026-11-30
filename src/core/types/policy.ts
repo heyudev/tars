@@ -64,10 +64,10 @@ export type OnboardingCardTarget = z.infer<typeof OnboardingCardTargetSchema>;
 export const OnJoinPolicySchema = z.object({
   /** Silently fetch recent chat history into local event store when bot joins an enabled chat. */
   backfillHistory: z.boolean().default(true),
-  /** Max number of recent messages to pull on join (1..200, default 50). */
-  historyLimit: z.number().int().min(1).max(200).default(50),
-  /** Lookback window in hours for join history backfill (default 72h = 3 days). */
-  historyLookbackHours: z.number().int().min(1).max(720).default(72),
+  /** Max number of recent messages to pull on join (1..200, default 150). */
+  historyLimit: z.number().int().min(1).max(200).default(150),
+  /** Lookback window in hours for join history backfill (default 168h = 7 days). */
+  historyLookbackHours: z.number().int().min(1).max(720).default(168),
   /**
    * Where to send the compact onboarding card offering an opt-in "summarize history" button:
    * - "chat" (default): post a compact card directly in the group so any member can click it
@@ -125,6 +125,11 @@ export type StaticContext = z.infer<typeof StaticContextSchema>;
 
 export const PolicyDefaultsSchema = z.object({
   mode: ChatRunModeSchema.default("dry_run"),
+  /**
+   * When true, any group chat Tars is invited to automatically runs under `defaults`
+   * without needing manual entry in `chats` (individual groups can still be blocked with `enabled: false`).
+   */
+  allowUnlistedGroups: z.boolean().default(false),
   /** "quote" replies in main chat with quote (continuing existing threads); "thread" always creates/uses threads. */
   replyMode: ReplyModeSchema.default("quote"),
   /** Controls how proactively Tars offers suggestions on related & tangential observations. */
@@ -224,6 +229,26 @@ export function resolveEffectiveChatPolicy(
           publishSpace: null,
           defaultVisibility: "chat",
         },
+        tools: policy.defaults.tools,
+        profiles: ["general_discussion", "project_followup", "tech_support"],
+        quietHours: policy.defaults.quietHours,
+        debounce: policy.defaults.debounce,
+        rateLimits: policy.defaults.rateLimits,
+        highPriorityKeywords: policy.defaults.highPriorityKeywords,
+        allowedActionTypes: policy.defaults.allowedActionTypes,
+        autoExecuteL2Types: policy.defaults.autoExecuteL2Types,
+      };
+    }
+
+    if (!isDm && policy.defaults.allowUnlistedGroups) {
+      return {
+        chatId,
+        enabled: true,
+        mode: policy.defaults.mode,
+        replyMode: policy.defaults.replyMode,
+        proactiveLevel: policy.defaults.proactiveLevel,
+        onJoin: policy.defaults.onJoin,
+        memorySpaces: policy.defaults.memorySpaces,
         tools: policy.defaults.tools,
         profiles: ["general_discussion", "project_followup", "tech_support"],
         quietHours: policy.defaults.quietHours,

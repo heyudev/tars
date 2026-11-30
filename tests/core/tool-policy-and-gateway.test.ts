@@ -573,4 +573,39 @@ describe("Team-wide DM Privacy Isolation (Option 2)", () => {
       store.close();
     }
   });
+
+  it("supports allowUnlistedGroups for auto-join with 1-week default lookback while still honoring explicit enabled=false blocklist", () => {
+    const defaultPolicy = PolicyConfigSchema.parse({});
+    expect(defaultPolicy.defaults.allowUnlistedGroups).toBe(false);
+    expect(defaultPolicy.defaults.onJoin.historyLookbackHours).toBe(168);
+    expect(defaultPolicy.defaults.onJoin.historyLimit).toBe(150);
+    expect(
+      resolveEffectiveChatPolicy(defaultPolicy, "oc_random_new").enabled,
+    ).toBe(false);
+
+    const teamAutoPolicy = PolicyConfigSchema.parse({
+      defaults: {
+        mode: "live",
+        allowUnlistedGroups: true,
+      },
+      chats: {
+        oc_secret_blocked: {
+          enabled: false,
+        },
+      },
+    });
+    const autoGroup = resolveEffectiveChatPolicy(
+      teamAutoPolicy,
+      "oc_any_new_group",
+    );
+    expect(autoGroup.enabled).toBe(true);
+    expect(autoGroup.mode).toBe("live");
+    expect(autoGroup.onJoin.historyLookbackHours).toBe(168);
+
+    const blockedGroup = resolveEffectiveChatPolicy(
+      teamAutoPolicy,
+      "oc_secret_blocked",
+    );
+    expect(blockedGroup.enabled).toBe(false);
+  });
 });
