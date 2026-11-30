@@ -87,5 +87,11 @@ describe("FeishuStreamingCardSession", () => {
       actionId: "act_stream_1",
     });
     expect(schema.schema).toBe("2.0");
+    expect((schema.config as Record<string, unknown>).update_multi).toBe(true);
+    const elements = (schema.body as { elements: Array<Record<string, unknown>> })
+      .elements;
+    expect(elements[1]?.tag).toBe("column_set");
+    expect(JSON.stringify(elements[1])).toContain('"behaviors"');
+    expect(JSON.stringify(elements[1])).not.toContain('"tag":"action"');
   });
 });

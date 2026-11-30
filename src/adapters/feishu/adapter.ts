@@ -303,25 +303,39 @@ export class FeishuAdapter implements ChannelAdapter {
         finalContent,
         attachFeedbackBar,
       }) => {
-        const finalCard = buildCardKitStreamingSchema({
-          elementId,
-          content: finalContent,
-          streamingMode: false,
-          attachFeedbackBar,
-          actionId: input.actionId,
-        });
+        // Explicitly turn off streaming_mode via PATCH settings first so Feishu
+        // exits typewriter loading immediately (otherwise it lingers up to 10m).
         await this.client.request({
-          method: "PUT",
-          url: `/open-apis/cardkit/v1/cards/${cardId}`,
+          method: "PATCH",
+          url: `/open-apis/cardkit/v1/cards/${cardId}/settings`,
           data: {
-            card: {
-              type: "card_json",
-              data: JSON.stringify(finalCard),
-            },
+            settings: JSON.stringify({ config: { streaming_mode: false } }),
             sequence,
-            uuid: `${input.actionId.slice(0, 40)}-fin-${sequence}`,
+            uuid: `${input.actionId.slice(0, 38)}-set-${sequence}`,
           },
         });
+
+        if (attachFeedbackBar) {
+          const finalCard = buildCardKitStreamingSchema({
+            elementId,
+            content: finalContent,
+            streamingMode: false,
+            attachFeedbackBar: true,
+            actionId: input.actionId,
+          });
+          await this.client.request({
+            method: "PUT",
+            url: `/open-apis/cardkit/v1/cards/${cardId}`,
+            data: {
+              card: {
+                type: "card_json",
+                data: JSON.stringify(finalCard),
+              },
+              sequence: sequence + 1,
+              uuid: `${input.actionId.slice(0, 38)}-fin-${sequence + 1}`,
+            },
+          });
+        }
       },
     };
 

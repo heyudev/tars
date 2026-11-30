@@ -211,27 +211,28 @@ export function buildCardKitStreamingSchema(input: {
 
   if (input.attachFeedbackBar && !input.streamingMode) {
     const ref = input.actionId ?? "";
+    const makeBtn = (label: string, action: string): Record<string, unknown> => ({
+      tag: "column",
+      width: "auto",
+      elements: [
+        {
+          tag: "button",
+          text: { tag: "plain_text", content: label },
+          type: "text",
+          size: "small",
+          behaviors: [{ type: "callback", value: { action, action_id: ref } }],
+        },
+      ],
+    });
+
     elements.push({
-      tag: "action",
-      actions: [
-        {
-          tag: "button",
-          text: { tag: "plain_text", content: "有帮助" },
-          type: "default",
-          value: { action: "feedback_helpful", action_id: ref },
-        },
-        {
-          tag: "button",
-          text: { tag: "plain_text", content: "已解决" },
-          type: "default",
-          value: { action: "mark_resolved", action_id: ref },
-        },
-        {
-          tag: "button",
-          text: { tag: "plain_text", content: "无需打扰" },
-          type: "default",
-          value: { action: "feedback_noisy", action_id: ref },
-        },
+      tag: "column_set",
+      flex_mode: "none",
+      horizontal_spacing: "small",
+      columns: [
+        makeBtn("有帮助", "feedback_helpful"),
+        makeBtn("已解决", "mark_resolved"),
+        makeBtn("无需打扰", "feedback_noisy"),
       ],
     });
   }
@@ -240,7 +241,7 @@ export function buildCardKitStreamingSchema(input: {
     schema: "2.0",
     config: {
       streaming_mode: input.streamingMode,
-      wide_screen_mode: true,
+      update_multi: true,
     },
     body: {
       elements,

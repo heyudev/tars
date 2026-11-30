@@ -5,7 +5,7 @@ import {
 } from "../actions/action-executor.js";
 import {
   DeliberationEngine,
-  buildDeliberationMessages,
+  buildStreamingReplyMessages,
   type DeliberationResult,
 } from "../decision/deliberation-engine.js";
 import { EventIngestor, type IngestResult } from "../ingest/event-ingestor.js";
@@ -63,6 +63,7 @@ export interface ZiluPipelineOptions {
   readonly traceIdFactory?: () => string;
   readonly actionIdFactory?: () => string;
   readonly onTrace?: (trace: PipelineEvaluationTrace) => void;
+  readonly onUnlistedChat?: (chatId: string, kind: UnifiedEvent["kind"]) => void;
   readonly onError?: (err: unknown, context: string) => void;
 }
 
@@ -84,6 +85,9 @@ export class ZiluPipeline {
   private readonly summonAckEmoji: string;
   private readonly traceIdFactory: () => string;
   private readonly onTrace: ((trace: PipelineEvaluationTrace) => void) | undefined;
+  private readonly onUnlistedChat:
+    | ((chatId: string, kind: UnifiedEvent["kind"]) => void)
+    | undefined;
   private readonly onError: ((err: unknown, context: string) => void) | undefined;
 
   readonly ingestor: EventIngestor;
@@ -105,6 +109,7 @@ export class ZiluPipeline {
     this.summonAckEmoji = options.summonAckEmoji ?? "OnIt";
     this.traceIdFactory = options.traceIdFactory ?? (() => crypto.randomUUID());
     this.onTrace = options.onTrace;
+    this.onUnlistedChat = options.onUnlistedChat;
     this.onError = options.onError;
 
     this.aggregator = new WindowAggregator({
@@ -151,13 +156,23 @@ export class ZiluPipeline {
   }
 
   private async handleAcceptedEvent(event: UnifiedEvent): Promise<void> {
-    if (event.kind !== "message.received") return;
-
     const chatPolicy = resolveEffectiveChatPolicy(
       this.getPolicy(),
       event.scope.chatId,
     );
-    if (!chatPolicy.enabled || chatPolicy.mode === "off") return;
+    if (event.kind === "bot.added") {
+      if (!chatPolicy.enabled) {
+        this.onUnlistedChat?.(event.scope.chatId, event.kind);
+      }
+      return;
+    }
+
+    if (event.kind !== "message.received") return;
+
+    if (!chatPolicy.enabled || chatPolicy.mode === "off") {
+      this.onUnlistedChat?.(event.scope.chatId, event.kind);
+      return;
+    }
 
     // Sub-second lightweight reaction ONLY when explicitly summoned (@-mention or DM).
     // Proactive listening stays completely silent prior to decision (D12).
@@ -303,8 +318,9 @@ export class ZiluPipeline {
               : {}),
             ...(verdict.effectiveDeliveryStyle === "streaming_card"
               ? {
-                  streamMessages: buildDeliberationMessages(
+                  streamMessages: buildStreamingReplyMessages(
                     snapshot,
+                    action,
                     recentBotTexts,
                   ),
                 }

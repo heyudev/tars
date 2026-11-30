@@ -80,6 +80,16 @@ async function main(): Promise<void> {
           }),
         );
       },
+      onUnlistedChat: (chatId, kind) => {
+        console.info(
+          JSON.stringify({
+            event: "chat.unlisted",
+            chatId,
+            kind,
+            hint: "Add this chatId under chats in your policy file to enable Zilu in this group",
+          }),
+        );
+      },
       onError: (err, context) => {
         console.error(
           JSON.stringify({

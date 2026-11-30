@@ -15,8 +15,8 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "start": "node dist/cli.js",
-    "replay": "node dist/replay/cli.js",
+    "start": "node --env-file-if-exists=.env dist/cli.js",
+    "replay": "node --env-file-if-exists=.env dist/replay/cli.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
     "check:deps": "node scripts/check-dependencies.mjs",
