@@ -473,6 +473,7 @@ export function renderWebConsoleHtml(options?: {
     <span>争议 <strong id="statDisputed" style="color:var(--danger)">0</strong></span>
     <span>纠偏 <strong id="statCorrections">0</strong></span>
     <button class="btn" id="btnRefresh">刷新</button>
+    ${requiresAuth ? '<button class="btn" id="btnChangeToken">🔑 令牌</button>' : ""}
   </div>
 </header>
 
@@ -623,7 +624,26 @@ export function renderWebConsoleHtml(options?: {
 
 <script>
 const REQUIRES_AUTH = ${requiresAuth ? "true" : "false"};
-let authToken = localStorage.getItem("tars_web_token") || "";
+function normalizeTokenInput(raw) {
+  let s = String(raw || "").trim();
+  s = s.replace(/^export\\s+/i, "").replace(/^TARS_WEB_TOKEN\\s*=\\s*/i, "").replace(/^Bearer\\s+/i, "");
+  s = s.replace(/^["']|["']$/g, "").trim();
+  return s;
+}
+(function absorbUrlToken() {
+  try {
+    const u = new URL(window.location.href);
+    const t = u.searchParams.get("token");
+    if (t) {
+      const cleaned = normalizeTokenInput(t);
+      if (cleaned) localStorage.setItem("tars_web_token", cleaned);
+      u.searchParams.delete("token");
+      window.history.replaceState({}, "", u.pathname + u.search + u.hash);
+    }
+  } catch {}
+})();
+let authToken = normalizeTokenInput(localStorage.getItem("tars_web_token") || "");
+let pendingAuthPromise = null;
 let graphData = { entities: [], relations: [], memories: [], memoryRelations: [] };
 let overviewData = null;
 let toolsData = null;
@@ -660,18 +680,80 @@ const SECONDARY_LABELS = {
   pitfall: "避坑经验",
 };
 
+function requestAuthToken(errMsg) {
+  if (pendingAuthPromise) return pendingAuthPromise;
+  pendingAuthPromise = new Promise((resolve) => {
+    openModal(
+      '<h3>🔑 登录 Tars 团队控制台</h3>' +
+      '<div class="card-meta">请输入服务器 <code>/opt/tars/.env</code> 中的 <code>TARS_WEB_TOKEN</code>（直接粘贴整行 <code>TARS_WEB_TOKEN=...</code> 也会自动识别）。</div>' +
+      '<label>访问令牌<input id="authTokenInput" type="password" autocomplete="current-password" placeholder="粘贴访问令牌…" value="' + esc(authToken) + '" /></label>' +
+      '<div id="authErrBox" style="color:var(--danger);font-size:12px;min-height:16px">' + esc(errMsg || "") + '</div>' +
+      '<div style="display:flex;justify-content:flex-end;gap:8px">' +
+        '<button class="btn" id="btnToggleTokenVis">显示/隐藏</button>' +
+        '<button class="btn primary" id="btnAuthSubmit">验证并进入</button>' +
+      '</div>'
+    );
+    const input = document.getElementById("authTokenInput");
+    const errBox = document.getElementById("authErrBox");
+    const submitBtn = document.getElementById("btnAuthSubmit");
+    const toggleBtn = document.getElementById("btnToggleTokenVis");
+    setTimeout(() => { input.focus(); input.select(); }, 30);
+
+    toggleBtn.onclick = () => {
+      input.type = input.type === "password" ? "text" : "password";
+    };
+
+    const doSubmit = async () => {
+      const candidate = normalizeTokenInput(input.value);
+      if (!candidate) {
+        errBox.textContent = "请输入访问令牌";
+        return;
+      }
+      submitBtn.disabled = true;
+      errBox.style.color = "var(--muted)";
+      errBox.textContent = "正在验证令牌…";
+      try {
+        const probe = await fetch("/api/overview", {
+          headers: { authorization: "Bearer " + candidate },
+        });
+        if (probe.ok) {
+          authToken = candidate;
+          localStorage.setItem("tars_web_token", authToken);
+          closeModal();
+          pendingAuthPromise = null;
+          resolve(authToken);
+        } else {
+          errBox.style.color = "var(--danger)";
+          errBox.textContent = "❌ 令牌校验未通过（HTTP " + probe.status + "），请核对后重试";
+          submitBtn.disabled = false;
+        }
+      } catch (e) {
+        errBox.style.color = "var(--danger)";
+        errBox.textContent = "❌ 网络异常：" + (e.message || e);
+        submitBtn.disabled = false;
+      }
+    };
+
+    submitBtn.onclick = doSubmit;
+    input.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        doSubmit();
+      }
+    };
+  });
+  return pendingAuthPromise;
+}
+
 async function api(url, opts = {}) {
   const headers = Object.assign({ "content-type": "application/json" }, opts.headers || {});
   if (authToken) headers["authorization"] = "Bearer " + authToken;
   const res = await fetch(url, Object.assign({}, opts, { headers }));
   if (res.status === 401) {
-    const t = prompt("请输入 TARS_WEB_TOKEN 访问令牌：");
-    if (t) {
-      authToken = t.trim();
-      localStorage.setItem("tars_web_token", authToken);
-      return api(url, opts);
-    }
-    throw new Error("Unauthorized");
+    authToken = "";
+    localStorage.removeItem("tars_web_token");
+    await requestAuthToken("当前访问令牌缺失或已失效，请重新输入");
+    return api(url, opts);
   }
   if (!res.ok) throw new Error(await res.text());
   const ct = res.headers.get("content-type") || "";
@@ -1479,7 +1561,7 @@ function openModal(html) {
 }
 function closeModal() { document.getElementById("modalBackdrop").classList.remove("open"); }
 document.getElementById("modalBackdrop").addEventListener("click", (e) => {
-  if (e.target.id === "modalBackdrop") closeModal();
+  if (e.target.id === "modalBackdrop" && !pendingAuthPromise) closeModal();
 });
 
 function openEntityModal(ent) {
@@ -1623,10 +1705,21 @@ document.getElementById("btnDownloadCorr").onclick = async () => {
   a.click();
 };
 
-refreshAll().catch((err) => {
-  if (REQUIRES_AUTH) return;
-  console.error(err);
-});
+const btnChangeToken = document.getElementById("btnChangeToken");
+if (btnChangeToken) {
+  btnChangeToken.onclick = () => {
+    requestAuthToken("").then(() => refreshAll());
+  };
+}
+
+if (REQUIRES_AUTH && !authToken) {
+  requestAuthToken("").then(() => refreshAll());
+} else {
+  refreshAll().catch((err) => {
+    if (REQUIRES_AUTH) return;
+    console.error(err);
+  });
+}
 </script>
 </body>
 </html>`;
