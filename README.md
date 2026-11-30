@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="assets/tars-logo.svg" alt="Tars" width="380" />
+</p>
+
 # Tars
 
 **An open-source autonomous teammate for team chat — it knows when to speak, when to act, and when to stay quiet.**

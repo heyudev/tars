@@ -18,6 +18,7 @@ export function renderWebConsoleHtml(options?: {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='2' y='2' width='60' height='60' rx='14' fill='%230B1126' stroke='%2323325A' stroke-width='2'/%3E%3Cpolygon points='15,16 31,16 31,17.5 27.5,21 31,24.5 31,26 15,26 14,25 14,17' fill='%23EAF0FF'/%3E%3Cpolygon points='33,16 49,16 50,17 50,25 49,26 33,26 33,24.5 36.5,21 33,17.5' fill='%23B0CCFF'/%3E%3Cpolygon points='26.5,28 31.2,28 31.2,50 27.5,50 26.5,49' fill='%23B8C8EB'/%3E%3Cpolygon points='32.8,28 37.5,28 37.5,49 36.5,50 32.8,50' fill='%236A8EFF'/%3E%3Ccircle cx='32' cy='21' r='2' fill='%2322D3EE'/%3E%3C/svg%3E" />
 <title>${botName} · 结构化 Wiki 与认知治理控制台</title>
 <style>
   :root {
@@ -443,6 +444,14 @@ export function renderWebConsoleHtml(options?: {
 <body>
 <header>
   <div class="brand">
+    <svg width="26" height="26" viewBox="0 0 64 64" fill="none" aria-label="Tars Logo" style="flex-shrink:0">
+      <rect x="2" y="2" width="60" height="60" rx="14" fill="#0B1126" stroke="#23325A" stroke-width="2.2"/>
+      <polygon points="15,16 31,16 31,17.5 27.5,21 31,24.5 31,26 15,26 14,25 14,17" fill="#EAF0FF"/>
+      <polygon points="33,16 49,16 50,17 50,25 49,26 33,26 33,24.5 36.5,21 33,17.5" fill="#B0CCFF"/>
+      <polygon points="26.5,28 31.2,28 31.2,50 27.5,50 26.5,49" fill="#B8C8EB"/>
+      <polygon points="32.8,28 37.5,28 37.5,49 36.5,50 32.8,50" fill="#6A8EFF"/>
+      <circle cx="32" cy="21" r="2.1" fill="#22D3EE"/>
+    </svg>
     <span class="brand-badge">TARS</span>
     <span id="botTitle">${botName} · 结构化 Wiki 与认知治理控制台</span>
   </div>
