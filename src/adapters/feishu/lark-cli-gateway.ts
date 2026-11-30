@@ -447,6 +447,10 @@ export class LarkCliToolGateway implements ToolGateway {
 
   private buildEnv(): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = { ...process.env };
+    // Ensure HOME is always populated (minimal systemd units often omit HOME, preventing lark-cli from finding ~/.lark-cli/config.json).
+    if (!env.HOME) {
+      env.HOME = os.homedir();
+    }
     if (this.disableProxy) {
       env.LARK_CLI_NO_PROXY = "1";
       env.LARK_CLI_NO_PROXY_WARN = "1";

@@ -23,6 +23,7 @@ import {
 } from "./capabilities.js";
 import {
   formatFeishuCardCallbackResponse,
+  harvestFeishuMentionNames,
   normalizeBotAddedEvent,
   normalizeCardActionEvent,
   normalizeHistoryMessageItem,
@@ -67,6 +68,9 @@ export class FeishuAdapter implements ChannelAdapter {
   private wsClient: Lark.WSClient | null = null;
   private capabilities: ChannelCapabilities;
   private botInfo: FeishuBotInfo = {};
+  private readonly userNameCache = new Map<string, string>();
+  private readonly triedChatMemberChats = new Set<string>();
+  private readonly triedUserContactIds = new Set<string>();
 
   constructor(config: FeishuAdapterConfig) {
     this.config = config;
@@ -94,6 +98,55 @@ export class FeishuAdapter implements ChannelAdapter {
 
   getBotDisplayName(): string | undefined {
     return this.botInfo.appName;
+  }
+
+  private async warmChatMemberNames(chatId: string): Promise<void> {
+    if (!chatId || this.triedChatMemberChats.has(chatId)) return;
+    this.triedChatMemberChats.add(chatId);
+    try {
+      const res = await this.client.im.v1.chatMembers.get({
+        path: { chat_id: chatId },
+        params: { member_id_type: "open_id", page_size: 100 },
+      });
+      const items = res.data?.items ?? [];
+      for (const m of items) {
+        if (m.member_id && m.name?.trim()) {
+          this.userNameCache.set(m.member_id, m.name.trim());
+        }
+      }
+    } catch {
+      // App may not have im:chat.members:read enabled yet; degrade silently to mention-harvested names.
+    }
+  }
+
+  private async resolveUserDisplayName(
+    openId: string,
+    chatId?: string,
+  ): Promise<string | undefined> {
+    if (!openId || openId === "unknown") return undefined;
+    const cached = this.userNameCache.get(openId);
+    if (cached) return cached;
+    if (chatId) {
+      await this.warmChatMemberNames(chatId);
+      const afterChat = this.userNameCache.get(openId);
+      if (afterChat) return afterChat;
+    }
+    if (this.triedUserContactIds.has(openId)) return undefined;
+    this.triedUserContactIds.add(openId);
+    try {
+      const res = await this.client.contact.v3.user.get({
+        path: { user_id: openId },
+        params: { user_id_type: "open_id" },
+      });
+      const name = res.data?.user?.name?.trim();
+      if (name) {
+        this.userNameCache.set(openId, name);
+        return name;
+      }
+    } catch {
+      // App may not have contact:user.base:readonly; degrade silently.
+    }
+    return undefined;
   }
 
   async start(onEvent: EventHandler): Promise<void> {
@@ -126,16 +179,25 @@ export class FeishuAdapter implements ChannelAdapter {
       workspaceId: this.config.workspaceId ?? this.config.appId,
       appId: this.config.appId,
       ...(this.botInfo.openId ? { botOpenId: this.botInfo.openId } : {}),
+      userNames: this.userNameCache,
     };
 
     const eventDispatcher = new Lark.EventDispatcher({
       loggerLevel: Lark.LoggerLevel.warn,
     }).register({
       "im.message.receive_v1": async (data: unknown) => {
-        const unified = normalizeMessageReceiveEvent(
-          data as FeishuMessageReceivePayload,
-          normalizeCtx,
-        );
+        const payload = data as FeishuMessageReceivePayload;
+        harvestFeishuMentionNames(payload.message?.mentions, this.userNameCache);
+        const senderOpenId = payload.sender?.sender_id?.open_id;
+        if (senderOpenId && !this.userNameCache.has(senderOpenId)) {
+          await this.resolveUserDisplayName(
+            senderOpenId,
+            payload.message?.chat_type === "group"
+              ? payload.message?.chat_id
+              : undefined,
+          );
+        }
+        const unified = normalizeMessageReceiveEvent(payload, normalizeCtx);
         if (unified) {
           await onEvent(unified);
         }
@@ -377,20 +439,22 @@ export class FeishuAdapter implements ChannelAdapter {
     readonly sinceMs?: number;
   }): Promise<UnifiedEvent[]> {
     const limit = Math.max(1, Math.min(200, input.limit));
-    const collected: UnifiedEvent[] = [];
+    await this.warmChatMemberNames(input.scope.chatId);
+    const rawItems: FeishuHistoryMessageItem[] = [];
     let pageToken: string | undefined;
     const normalizeCtx = {
       workspaceId: input.scope.workspaceId,
       appId: this.config.appId,
       ...(this.botInfo.openId ? { botOpenId: this.botInfo.openId } : {}),
+      userNames: this.userNameCache,
     };
     const startTimeSec =
       input.sinceMs !== undefined
         ? String(Math.floor(input.sinceMs / 1000))
         : undefined;
 
-    while (collected.length < limit) {
-      const pageSize = Math.min(50, limit - collected.length);
+    while (rawItems.length < limit) {
+      const pageSize = Math.min(50, limit - rawItems.length);
       const res = await this.client.im.v1.message.list({
         params: {
           container_id_type: "chat",
@@ -404,21 +468,27 @@ export class FeishuAdapter implements ChannelAdapter {
 
       const items = (res.data?.items ?? []) as FeishuHistoryMessageItem[];
       for (const item of items) {
-        const normalized = normalizeHistoryMessageItem(
-          item,
-          input.scope.chatId,
-          normalizeCtx,
-        );
-        if (normalized) {
-          collected.push(normalized);
-        }
-        if (collected.length >= limit) break;
+        harvestFeishuMentionNames(item.mentions, this.userNameCache);
+        rawItems.push(item);
+        if (rawItems.length >= limit) break;
       }
 
       if (!res.data?.has_more || !res.data?.page_token) {
         break;
       }
       pageToken = res.data.page_token;
+    }
+
+    const collected: UnifiedEvent[] = [];
+    for (const item of rawItems) {
+      const normalized = normalizeHistoryMessageItem(
+        item,
+        input.scope.chatId,
+        normalizeCtx,
+      );
+      if (normalized) {
+        collected.push(normalized);
+      }
     }
 
     // API returned newest -> oldest; return chronological oldest -> newest.

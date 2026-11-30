@@ -1081,11 +1081,11 @@ export class TarsPipeline {
         toolName: "feishu_doc_fetch",
         args: { doc: url },
         identity: decision.identity,
-        timeoutMs: 12_000,
+        timeoutMs: 25_000,
       });
       if (res.ok && res.textExcerpt) {
         snippets.push(
-          `[Document ${url} (via ${res.identityUsed})]\n${res.textExcerpt.slice(0, 2500)}`,
+          `[Document ${url} (via ${res.identityUsed})]\n${res.textExcerpt.slice(0, 6000)}`,
         );
       } else {
         snippets.push(

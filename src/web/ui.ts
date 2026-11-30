@@ -525,6 +525,12 @@ export function renderWebConsoleHtml(options?: {
           <option value="chat">仅本群私密 (chat)</option>
         </select>
         <select id="graphSpace"><option value="">全部共享空间</option></select>
+        <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);cursor:pointer">
+          <input type="checkbox" id="graphHideRawIds" checked />隐藏未解析ID
+        </label>
+        <button class="btn" id="btnZoomIn">放大 +</button>
+        <button class="btn" id="btnZoomOut">缩小 -</button>
+        <button class="btn" id="btnZoomReset">重置视角</button>
         <button class="btn primary" id="btnNewEntity">+ 新增实体</button>
       </div>
       <div class="graph-body">
@@ -1334,36 +1340,93 @@ function buildGraphUrl() {
   return "/api/graph?" + p.toString();
 }
 
+const KIND_META = {
+  matter: { label: "事项", icon: "📌", color: "#f59e0b" },
+  person: { label: "成员", icon: "👤", color: "#38bdf8" },
+  decision: { label: "决策", icon: "⚖️", color: "#a78bfa" },
+  knowledge: { label: "知识", icon: "💡", color: "#34d399" },
+  system: { label: "系统", icon: "⚙️", color: "#fb7185" },
+  chat: { label: "群聊", icon: "💬", color: "#94a3b8" },
+};
+
+const REL_LABELS = {
+  owns: "负责",
+  mentions: "提及",
+  depends_on: "依赖",
+  blocks: "阻塞",
+  conflicts_with: "口径冲突",
+  supersedes: "取代",
+  explains: "解释",
+  relates_to: "关联",
+  decided_in: "决策于",
+  participates_in: "参与",
+};
+
+function isRawIdStr(s) {
+  return /^(?:ou|on|oc|cli)_[a-zA-Z0-9]{8,}$/.test(String(s || "").trim());
+}
+
+function formatEntityLabel(ent) {
+  if (!ent) return "-";
+  const raw = String(ent.canonicalName || "").trim();
+  if (!isRawIdStr(raw)) return raw;
+  const meta = KIND_META[ent.kind] || { label: "节点" };
+  return meta.label + "·" + raw.slice(3, 7);
+}
+
+let graphZoom = 1;
+let graphPanX = 0;
+let graphPanY = 0;
+
 function renderGraph() {
   const svg = document.getElementById("graphSvg");
   const rect = svg.getBoundingClientRect();
-  const W = Math.max(rect.width || 800, 400);
-  const H = Math.max(rect.height || 520, 320);
+  const W = Math.max(rect.width || 900, 480);
+  const H = Math.max(rect.height || 560, 360);
 
-  const entities = graphData.entities || [];
+  const hideRaw = Boolean(document.getElementById("graphHideRawIds")?.checked);
+  const allEntities = graphData.entities || [];
+  const entities = hideRaw
+    ? allEntities.filter((e) => !isRawIdStr(e.canonicalName))
+    : allEntities;
   const relations = graphData.relations || [];
   if (entities.length === 0) {
-    svg.innerHTML = '<text x="50%" y="50%" fill="#8ea0c9" text-anchor="middle" font-size="14">暂无实体节点。发几条工作消息或点击「+ 新增实体」即可开始构建图谱。</text>';
+    const hint = allEntities.length > 0 && hideRaw
+      ? '当前实体均为未解析的飞书 ID（已默认隐藏）。取消勾选上方「隐藏未解析ID」可查看，或等待群内新讨论提炼出真实事项与知识。'
+      : '暂无实体节点。在群里开展讨论或点击「+ 新增实体」即可开始构建图谱。';
+    svg.innerHTML = '<text x="50%" y="50%" fill="#8ea0c9" text-anchor="middle" font-size="14">' + esc(hint) + '</text>';
     return;
   }
 
+  const measureWidth = (label) => {
+    let units = 0;
+    for (const ch of label) units += ch.charCodeAt(0) > 127 ? 13 : 7.5;
+    return Math.max(108, Math.min(230, Math.round(units + 44)));
+  };
+
   const nodes = entities.map((e, i) => {
+    const label = formatEntityLabel(e);
+    const shortLabel = label.length > 16 ? label.slice(0, 15) + "…" : label;
+    const w = measureWidth(shortLabel);
+    const h = 42;
     const angle = (2 * Math.PI * i) / Math.max(entities.length, 1);
-    const r = Math.min(W, H) * 0.32;
-    return { ...e, x: W / 2 + r * Math.cos(angle), y: H / 2 + r * Math.sin(angle), vx: 0, vy: 0 };
+    const r = Math.min(W, H) * (entities.length <= 6 ? 0.28 : 0.36);
+    return { ...e, label, shortLabel, w, h, x: W / 2 + r * Math.cos(angle), y: H / 2 + r * Math.sin(angle), vx: 0, vy: 0 };
   });
   const byId = new Map(nodes.map((n) => [n.entityId, n]));
   const edges = relations
     .map((r) => ({ ...r, src: byId.get(r.fromEntityId), dst: byId.get(r.toEntityId) }))
     .filter((e) => e.src && e.dst);
 
-  for (let step = 0; step < 90; step++) {
+  // Force layout with generous card collision repulsion so cards never overlap.
+  for (let step = 0; step < 120; step++) {
     for (let i = 0; i < nodes.length; i++) {
       for (let j = i + 1; j < nodes.length; j++) {
         const a = nodes[i], b = nodes[j];
         const dx = b.x - a.x, dy = b.y - a.y;
         const dist = Math.hypot(dx, dy) || 1;
-        const rep = 4200 / (dist * dist);
+        const minGap = (a.w + b.w) * 0.52 + 34;
+        const rep = dist < minGap ? (minGap - dist) * 0.65 + 9000 / (dist * dist) : 9500 / (dist * dist);
         const fx = (dx / dist) * rep, fy = (dy / dist) * rep;
         a.vx -= fx; a.vy -= fy; b.vx += fx; b.vy += fy;
       }
@@ -1371,67 +1434,127 @@ function renderGraph() {
     for (const e of edges) {
       const dx = e.dst.x - e.src.x, dy = e.dst.y - e.src.y;
       const dist = Math.hypot(dx, dy) || 1;
-      const f = (dist - 135) * 0.04;
+      const ideal = Math.max(190, (e.src.w + e.dst.w) * 0.65 + 60);
+      const f = (dist - ideal) * 0.045;
       const fx = (dx / dist) * f, fy = (dy / dist) * f;
       e.src.vx += fx; e.src.vy += fy; e.dst.vx -= fx; e.dst.vy -= fy;
     }
     for (const n of nodes) {
-      n.vx += (W / 2 - n.x) * 0.008;
-      n.vy += (H / 2 - n.y) * 0.008;
-      n.x = Math.max(54, Math.min(W - 54, n.x + n.vx * 0.4));
-      n.y = Math.max(40, Math.min(H - 54, n.y + n.vy * 0.4));
-      n.vx *= 0.7; n.vy *= 0.7;
+      n.vx += (W / 2 - n.x) * 0.009;
+      n.vy += (H / 2 - n.y) * 0.009;
+      n.x = Math.max(n.w / 2 + 24, Math.min(W - n.w / 2 - 24, n.x + n.vx * 0.35));
+      n.y = Math.max(n.h / 2 + 24, Math.min(H - n.h / 2 - 24, n.y + n.vy * 0.35));
+      n.vx *= 0.68; n.vy *= 0.68;
     }
   }
 
-  let html = '<defs><marker id="arrow" viewBox="0 0 10 10" refX="22" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#4e6296" /></marker></defs>';
+  let html = '<defs>' +
+    '<marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#5d76b3" /></marker>' +
+    '<marker id="arrow-conflict" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#f87171" /></marker>' +
+    '</defs>';
+  html += '<g id="graphViewport" transform="translate(' + graphPanX + ',' + graphPanY + ') scale(' + graphZoom + ')">';
+
   for (const e of edges) {
     const isConflict = e.relationType === "conflicts_with";
     const isSupersede = e.relationType === "supersedes";
-    const stroke = isConflict ? "#f87171" : isSupersede ? "#a78bfa" : "#3c4f82";
-    const dash = isConflict || e.visibility === "chat" ? 'stroke-dasharray="4 3"' : "";
-    const mx = (e.src.x + e.dst.x) / 2, my = (e.src.y + e.dst.y) / 2;
-    html += '<g class="edge">';
-    html += '<line x1="' + e.src.x + '" y1="' + e.src.y + '" x2="' + e.dst.x + '" y2="' + e.dst.y + '" stroke="' + stroke + '" stroke-width="' + (isConflict || isSupersede ? 2.2 : 1.5) + '" ' + dash + ' marker-end="url(#arrow)" />';
-    html += '<text x="' + mx + '" y="' + (my - 4) + '" fill="' + (isConflict ? "#fca5a5" : "#7f93c2") + '" font-size="10" text-anchor="middle">' + esc(e.relationType) + '</text>';
+    const isHi = selectedEntityId && (e.fromEntityId === selectedEntityId || e.toEntityId === selectedEntityId);
+    const stroke = isConflict ? "#f87171" : isSupersede ? "#a78bfa" : (isHi ? "#7aa2ff" : "#3a4e80");
+    const dash = isConflict || e.visibility === "chat" ? 'stroke-dasharray="5 3"' : "";
+    const dx = e.dst.x - e.src.x, dy = e.dst.y - e.src.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    // Trim line endpoints cleanly to card perimeter approximation.
+    const padDst = Math.min(dist * 0.35, Math.max(e.dst.w * 0.45, e.dst.h * 0.55));
+    const x2 = e.dst.x - (dx / dist) * padDst;
+    const y2 = e.dst.y - (dy / dist) * padDst;
+    const mx = (e.src.x + x2) / 2, my = (e.src.y + y2) / 2;
+    const relLabel = REL_LABELS[e.relationType] || e.relationType;
+    const pillW = Math.max(38, relLabel.length * 12 + 14);
+    html += '<g class="edge" opacity="' + (selectedEntityId && !isHi ? "0.35" : "1") + '">';
+    html += '<line x1="' + e.src.x + '" y1="' + e.src.y + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + stroke + '" stroke-width="' + (isHi || isConflict || isSupersede ? 2.2 : 1.5) + '" ' + dash + ' marker-end="url(#' + (isConflict ? "arrow-conflict" : "arrow") + ')" />';
+    html += '<rect x="' + (mx - pillW / 2) + '" y="' + (my - 10) + '" width="' + pillW + '" height="18" rx="9" fill="#0d152b" stroke="' + stroke + '" stroke-width="1" />';
+    html += '<text x="' + mx + '" y="' + (my + 2.5) + '" fill="' + (isConflict ? "#fecaca" : "#b8c8ef") + '" font-size="10.5" text-anchor="middle">' + esc(relLabel) + '</text>';
     html += '</g>';
   }
+
   for (const n of nodes) {
-    const color = COLORS[n.kind] || "#5b8cff";
+    const meta = KIND_META[n.kind] || { label: n.kind, icon: "🔹", color: "#5b8cff" };
     const isSel = n.entityId === selectedEntityId;
-    const stroke = isSel ? "#ffffff" : (n.visibility === "shared" ? "#34d399" : "#fbbf24");
-    const radius = n.kind === "matter" ? 18 : n.kind === "chat" ? 16 : 14;
-    html += '<g class="node" data-id="' + esc(n.entityId) + '" style="cursor:pointer">';
-    html += '<circle cx="' + n.x + '" cy="' + n.y + '" r="' + radius + '" fill="' + color + '" fill-opacity="0.22" stroke="' + stroke + '" stroke-width="' + (isSel ? 3 : 2) + '" />';
-    html += '<circle cx="' + n.x + '" cy="' + n.y + '" r="5" fill="' + color + '" />';
-    html += '<text x="' + n.x + '" y="' + (n.y + radius + 14) + '" fill="#e6ecff" font-size="12" text-anchor="middle">' + esc(n.canonicalName.slice(0, 18)) + '</text>';
+    const isNeighbor = !selectedEntityId || isSel || edges.some((e) => (e.fromEntityId === selectedEntityId && e.toEntityId === n.entityId) || (e.toEntityId === selectedEntityId && e.fromEntityId === n.entityId));
+    const borderCol = isSel ? "#ffffff" : meta.color;
+    const x0 = n.x - n.w / 2;
+    const y0 = n.y - n.h / 2;
+    html += '<g class="node" data-id="' + esc(n.entityId) + '" style="cursor:pointer" opacity="' + (isNeighbor ? "1" : "0.45") + '">';
+    html += '<title>' + esc(n.label + " (" + meta.label + ")\\n" + (n.summary || "")) + '</title>';
+    html += '<rect x="' + x0 + '" y="' + y0 + '" width="' + n.w + '" height="' + n.h + '" rx="10" fill="#131c34" stroke="' + borderCol + '" stroke-width="' + (isSel ? 2.5 : 1.5) + '" />';
+    html += '<rect x="' + x0 + '" y="' + y0 + '" width="5" height="' + n.h + '" rx="2.5" fill="' + meta.color + '" />';
+    html += '<text x="' + (x0 + 14) + '" y="' + (y0 + 17) + '" fill="#93a8d6" font-size="10">' + meta.icon + ' ' + esc(meta.label) + (n.status ? ' · ' + esc(n.status) : '') + '</text>';
+    html += '<text x="' + (x0 + 14) + '" y="' + (y0 + 34) + '" fill="#eef3ff" font-size="12.5" font-weight="600">' + esc(n.shortLabel) + '</text>';
     html += '</g>';
   }
+  html += '</g>';
   svg.innerHTML = html;
+
   svg.querySelectorAll("g.node").forEach((g) => {
-    g.addEventListener("click", () => {
+    g.addEventListener("click", (ev) => {
+      ev.stopPropagation();
       selectedEntityId = g.getAttribute("data-id");
       renderGraph();
       renderInspector(selectedEntityId);
     });
   });
+
+  // Click blank canvas to clear selection; drag canvas to pan.
+  let dragging = false, startX = 0, startY = 0, moved = false;
+  svg.onmousedown = (ev) => {
+    if (ev.target.closest && ev.target.closest("g.node")) return;
+    dragging = true; moved = false;
+    startX = ev.clientX - graphPanX;
+    startY = ev.clientY - graphPanY;
+    svg.style.cursor = "grabbing";
+  };
+  window.onmousemove = (ev) => {
+    if (!dragging) return;
+    moved = true;
+    graphPanX = ev.clientX - startX;
+    graphPanY = ev.clientY - startY;
+    const vp = document.getElementById("graphViewport");
+    if (vp) vp.setAttribute("transform", "translate(" + graphPanX + "," + graphPanY + ") scale(" + graphZoom + ")");
+  };
+  window.onmouseup = () => {
+    if (!dragging) return;
+    dragging = false;
+    svg.style.cursor = "grab";
+    if (!moved && selectedEntityId) {
+      selectedEntityId = null;
+      renderGraph();
+      renderInspector(null);
+    }
+  };
+  svg.onwheel = (ev) => {
+    ev.preventDefault();
+    const delta = ev.deltaY < 0 ? 1.1 : 0.91;
+    graphZoom = Math.max(0.45, Math.min(2.4, graphZoom * delta));
+    const vp = document.getElementById("graphViewport");
+    if (vp) vp.setAttribute("transform", "translate(" + graphPanX + "," + graphPanY + ") scale(" + graphZoom + ")");
+  };
 }
 
 function renderInspector(entityId) {
   const el = document.getElementById("inspector");
   const ent = (graphData.entities || []).find((e) => e.entityId === entityId);
   if (!ent) {
-    el.innerHTML = '<h3>节点详情</h3><div class="empty">请选择一个节点</div>';
+    el.innerHTML = '<h3>节点详情</h3><div class="empty">点击左侧图谱中的任意卡片，查看它的跨群关系、关联知识与双状态。</div>';
     return;
   }
   const byId = new Map(graphData.entities.map((e) => [e.entityId, e]));
   const rels = (graphData.relations || []).filter((r) => r.fromEntityId === entityId || r.toEntityId === entityId);
   const mems = (graphData.memories || []).filter((m) => (m.entityIds || []).includes(entityId));
+  const meta = KIND_META[ent.kind] || { label: ent.kind, icon: "🔹" };
 
   el.innerHTML =
-    '<h3>' + esc(ent.canonicalName) + '</h3>' +
+    '<h3>' + meta.icon + ' ' + esc(formatEntityLabel(ent)) + '</h3>' +
     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-      '<span class="pill">' + esc(ent.kind) + '</span>' +
+      '<span class="pill">' + esc(meta.label) + '</span>' +
       (ent.status ? '<span class="pill">' + esc(ent.status) + '</span>' : '') +
       '<span class="pill ' + esc(ent.visibility) + '">' + (ent.visibility === "shared" ? "共享:" + esc(ent.spaceId || "default") : "仅本群") + '</span>' +
     '</div>' +
@@ -1444,9 +1567,10 @@ function renderInspector(entityId) {
     '<hr style="border:0;border-top:1px solid var(--border);width:100%" />' +
     '<div style="font-size:12px;color:var(--muted);font-weight:600">关联关系 (' + rels.length + ')</div>' +
     (rels.length === 0 ? '<div class="card-meta">暂无关联边</div>' : rels.map((r) => {
-      const from = byId.get(r.fromEntityId)?.canonicalName || r.fromEntityId;
-      const to = byId.get(r.toEntityId)?.canonicalName || r.toEntityId;
-      return '<div class="card" style="padding:8px"><div style="font-size:12px"><strong>' + esc(from) + '</strong> → <em>' + esc(r.relationType) + '</em> → <strong>' + esc(to) + '</strong></div><div class="card-meta">' + esc(r.summary) + '</div></div>';
+      const from = formatEntityLabel(byId.get(r.fromEntityId)) || r.fromEntityId;
+      const to = formatEntityLabel(byId.get(r.toEntityId)) || r.toEntityId;
+      const rLabel = REL_LABELS[r.relationType] || r.relationType;
+      return '<div class="card" style="padding:8px"><div style="font-size:12px"><strong>' + esc(from) + '</strong> → <em>' + esc(rLabel) + '</em> → <strong>' + esc(to) + '</strong></div><div class="card-meta">' + esc(r.summary) + '</div></div>';
     }).join("")) +
     '<div style="font-size:12px;color:var(--muted);font-weight:600;margin-top:6px">关联 Wiki 知识页 (' + mems.length + ')</div>' +
     (mems.length === 0 ? '<div class="card-meta">暂无关联知识</div>' : mems.map((m) =>
@@ -1682,6 +1806,10 @@ document.getElementById("wikiSearch").addEventListener("input", renderWikiTree);
 ["graphQuery", "graphKind", "graphVis", "graphSpace"].forEach((id) => {
   document.getElementById(id).addEventListener("change", refreshAll);
 });
+document.getElementById("graphHideRawIds").addEventListener("change", renderGraph);
+document.getElementById("btnZoomIn").onclick = () => { graphZoom = Math.min(2.4, graphZoom * 1.18); renderGraph(); };
+document.getElementById("btnZoomOut").onclick = () => { graphZoom = Math.max(0.45, graphZoom / 1.18); renderGraph(); };
+document.getElementById("btnZoomReset").onclick = () => { graphZoom = 1; graphPanX = 0; graphPanY = 0; renderGraph(); };
 document.getElementById("btnCopyMd").onclick = async () => {
   await navigator.clipboard.writeText(document.getElementById("mdPreview").textContent || "");
   alert("已复制 Markdown 到剪贴板");

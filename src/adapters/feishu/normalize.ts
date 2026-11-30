@@ -8,16 +8,56 @@ export interface FeishuNormalizeContext {
   readonly workspaceId: string;
   readonly appId?: string;
   readonly botOpenId?: string;
+  readonly userNames?: ReadonlyMap<string, string>;
 }
 
 export interface FeishuMention {
   readonly key?: string;
-  readonly id?: {
-    readonly open_id?: string;
-    readonly user_id?: string;
-    readonly union_id?: string;
-  };
+  readonly id?:
+    | string
+    | {
+        readonly open_id?: string;
+        readonly user_id?: string;
+        readonly union_id?: string;
+      };
   readonly name?: string;
+}
+
+function getMentionOpenId(m: FeishuMention): string | undefined {
+  if (typeof m.id === "string") return m.id;
+  return m.id?.open_id ?? m.id?.user_id;
+}
+
+/**
+ * Passively harvests `open_id -> displayName` mappings from Feishu message mentions
+ * without requiring any additional Feishu contact scopes.
+ */
+export function harvestFeishuMentionNames(
+  mentions: readonly FeishuMention[] | undefined,
+  cache: Map<string, string>,
+): void {
+  if (!mentions) return;
+  for (const m of mentions) {
+    const id = getMentionOpenId(m);
+    const name = m.name?.trim();
+    if (id && name && !id.startsWith("@_")) {
+      cache.set(id, name);
+    }
+  }
+}
+
+function resolveMentionPlaceholders(
+  text: string,
+  mentions: readonly FeishuMention[] | undefined,
+): string {
+  if (!text || !mentions || mentions.length === 0) return text;
+  let result = text;
+  for (const m of mentions) {
+    if (m.key && m.name?.trim()) {
+      result = result.split(m.key).join(`@${m.name.trim()}`);
+    }
+  }
+  return result;
 }
 
 export interface FeishuMessageReceivePayload {
@@ -272,10 +312,12 @@ export function normalizeMessageReceiveEvent(
   const mentions = msg.mentions ?? [];
   const mentionsBot =
     ctx.botOpenId !== undefined &&
-    mentions.some((m) => m.id?.open_id === ctx.botOpenId);
+    mentions.some((m) => getMentionOpenId(m) === ctx.botOpenId);
 
   const eventId = payload.event_id ?? `feishu:msg:${msg.message_id}`;
-  const text = extractFeishuMessageText(msg.message_type, msg.content);
+  const rawText = extractFeishuMessageText(msg.message_type, msg.content);
+  const text = resolveMentionPlaceholders(rawText, mentions);
+  const displayName = ctx.userNames?.get(senderOpenId);
 
   return {
     eventId,
@@ -285,6 +327,7 @@ export function normalizeMessageReceiveEvent(
     actor: {
       id: senderOpenId,
       kind: payload.sender?.sender_type === "app" ? "bot" : "user",
+      ...(displayName ? { displayName } : {}),
     },
     messageId: msg.message_id,
     ...(msg.parent_id ? { parentMessageId: msg.parent_id } : {}),
@@ -433,11 +476,13 @@ export function normalizeHistoryMessageItem(
         chatId: item.chat_id ?? chatId,
       };
 
-  const text = extractFeishuMessageText(item.msg_type, item.body?.content);
   const mentions = item.mentions ?? [];
+  const rawText = extractFeishuMessageText(item.msg_type, item.body?.content);
+  const text = resolveMentionPlaceholders(rawText, mentions);
   const mentionsBot =
     ctx.botOpenId !== undefined &&
-    mentions.some((m) => m.id?.open_id === ctx.botOpenId);
+    mentions.some((m) => getMentionOpenId(m) === ctx.botOpenId);
+  const displayName = ctx.userNames?.get(senderId);
 
   return {
     eventId: `feishu:history:${item.message_id}`,
@@ -447,6 +492,7 @@ export function normalizeHistoryMessageItem(
     actor: {
       id: senderId,
       kind: item.sender?.sender_type === "app" ? "bot" : "user",
+      ...(displayName ? { displayName } : {}),
     },
     messageId: item.message_id,
     ...(item.parent_id ? { parentMessageId: item.parent_id } : {}),

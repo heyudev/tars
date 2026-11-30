@@ -396,7 +396,7 @@ export class AmbientCollector {
     this.memoryStore = options.memoryStore;
     this.modelClient = options.modelClient;
     this.clock = options.clock ?? new SystemClock();
-    this.timeoutMs = options.timeoutMs ?? 20_000;
+    this.timeoutMs = options.timeoutMs ?? 60_000;
   }
 
   async collectFromEvents(input: {
@@ -479,11 +479,15 @@ export class AmbientCollector {
     );
 
     const seenActors = new Set<string>();
+    const isRawPlatformId = (name: string): boolean =>
+      /^(?:ou|on|oc|cli)_[a-zA-Z0-9]{8,}$/.test(name.trim());
     for (const evt of substantive) {
       const actorId = evt.actor.id;
       if (!actorId || actorId === "unknown" || seenActors.has(actorId)) continue;
       seenActors.add(actorId);
-      const actorName = evt.actor.displayName ?? actorId;
+      const actorName = (evt.actor.displayName ?? actorId).trim();
+      // Skip polluting the knowledge graph with raw unresolved platform IDs (e.g. ou_xxx).
+      if (!actorName || isRawPlatformId(actorName)) continue;
       const actorEntity = await this.memoryStore.upsertEntity({
         workspaceId,
         kind: "person",
