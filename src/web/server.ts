@@ -30,6 +30,8 @@ export interface WebConsoleOptions {
   readonly getPolicy: () => PolicyConfig;
   readonly getBotName?: () => string | undefined;
   readonly toolGateway?: ToolGateway;
+  /** Keep false (default) so private 1:1 DM memories, traces & actions stay hidden on the team Web Console. */
+  readonly includeDmInConsole?: boolean;
   readonly host?: string;
   readonly port?: number;
   readonly authToken?: string;
@@ -200,15 +202,27 @@ export async function dispatchWebConsoleRequest(
   }
 
   const { store } = options;
+  const hideDm = !options.includeDmInConsole;
+  const dmChatIds = hideDm ? await store.listDirectMessageChatIds() : [];
+  const dmChatIdSet = new Set(dmChatIds);
 
   // GET /api/overview
   if (method === "GET" && pathname === "/api/overview") {
-    const [graph, traces, outbox, corrections] = await Promise.all([
-      store.getGraphSnapshot({ limit: 500 }),
+    const [graph, rawTraces, rawOutbox, corrections] = await Promise.all([
+      store.getGraphSnapshot({
+        limit: 500,
+        ...(dmChatIds.length > 0 ? { excludeChatIds: dmChatIds } : {}),
+      }),
       store.listTraces({ limit: 200 }),
       store.listRecentOutboxActions(50),
       store.listCorrections(200),
     ]);
+    const traces = hideDm
+      ? rawTraces.filter((t) => !dmChatIdSet.has(t.scope.chatId))
+      : rawTraces;
+    const outbox = hideDm
+      ? rawOutbox.filter((o) => !dmChatIdSet.has(o.scope.chatId))
+      : rawOutbox;
     const policy = options.getPolicy();
     const spaces = new Set<string>(["default"]);
     for (const s of policy.defaults.memorySpaces.readableSpaces) spaces.add(s);
@@ -234,6 +248,10 @@ export async function dispatchWebConsoleRequest(
 
     return jsonResp(200, {
       botName: options.getBotName?.() ?? "Tars",
+      dmPrivacyGuard: {
+        hideDmInTeamConsole: hideDm,
+        hiddenDmChatCount: dmChatIds.length,
+      },
       counts: {
         entities: graph.entities.length,
         relations: graph.relations.length,
@@ -244,16 +262,18 @@ export async function dispatchWebConsoleRequest(
         corrections: corrections.length,
       },
       spaces: [...spaces].sort(),
-      chats: Object.entries(policy.chats).map(([chatId, cfg]) => ({
-        chatId,
-        name: cfg.name ?? chatId,
-        enabled: cfg.enabled,
-        mode: cfg.mode ?? policy.defaults.mode,
-        proactiveLevel: cfg.proactiveLevel ?? policy.defaults.proactiveLevel,
-        readableSpaces:
-          cfg.memorySpaces?.readableSpaces ??
-          policy.defaults.memorySpaces.readableSpaces,
-      })),
+      chats: Object.entries(policy.chats)
+        .filter(([chatId]) => !hideDm || !dmChatIdSet.has(chatId))
+        .map(([chatId, cfg]) => ({
+          chatId,
+          name: cfg.name ?? chatId,
+          enabled: cfg.enabled,
+          mode: cfg.mode ?? policy.defaults.mode,
+          proactiveLevel: cfg.proactiveLevel ?? policy.defaults.proactiveLevel,
+          readableSpaces:
+            cfg.memorySpaces?.readableSpaces ??
+            policy.defaults.memorySpaces.readableSpaces,
+        })),
     });
   }
 
@@ -268,6 +288,15 @@ export async function dispatchWebConsoleRequest(
     const spaceId = url.searchParams.get("spaceId") ?? undefined;
     const query = url.searchParams.get("q") ?? undefined;
 
+    if (hideDm && chatId && dmChatIdSet.has(chatId)) {
+      return jsonResp(200, {
+        entities: [],
+        relations: [],
+        memories: [],
+        memoryRelations: [],
+      });
+    }
+
     const parsedKind = kindRaw ? EntityKindSchema.safeParse(kindRaw) : null;
     const parsedVis = visRaw ? MemoryVisibilitySchema.safeParse(visRaw) : null;
     const parsedKType = kTypeRaw
@@ -280,6 +309,7 @@ export async function dispatchWebConsoleRequest(
 
     const snapshot = await store.getGraphSnapshot({
       ...(chatId ? { chatId } : {}),
+      ...(dmChatIds.length > 0 ? { excludeChatIds: dmChatIds } : {}),
       ...(spaceId ? { spaceId } : {}),
       ...(parsedKind?.success ? { kind: parsedKind.data as EntityKind } : {}),
       ...(parsedVis?.success
@@ -304,6 +334,11 @@ export async function dispatchWebConsoleRequest(
     const policy = options.getPolicy();
     const firstChatId = Object.keys(policy.chats)[0] ?? "manual";
     const chatId = url.searchParams.get("chatId") || firstChatId;
+    if (hideDm && dmChatIdSet.has(chatId)) {
+      return jsonResp(403, {
+        error: "dm_perspective_hidden_in_team_console",
+      });
+    }
     const q = url.searchParams.get("q")?.trim() ?? "";
     const includeInactive = url.searchParams.get("includeInactive") === "true";
 
@@ -698,10 +733,16 @@ export async function dispatchWebConsoleRequest(
       200,
       Math.max(1, Number(url.searchParams.get("limit") ?? 50) || 50),
     );
-    const [traces, outbox] = await Promise.all([
+    const [rawTraces, rawOutbox] = await Promise.all([
       store.listTraces({ limit }),
       store.listRecentOutboxActions(limit),
     ]);
+    const traces = hideDm
+      ? rawTraces.filter((t) => !dmChatIdSet.has(t.scope.chatId))
+      : rawTraces;
+    const outbox = hideDm
+      ? rawOutbox.filter((o) => !dmChatIdSet.has(o.scope.chatId))
+      : rawOutbox;
     return jsonResp(200, {
       traces: [...traces].reverse(),
       outbox,
@@ -711,7 +752,10 @@ export async function dispatchWebConsoleRequest(
   // GET /api/tools/status
   if (method === "GET" && pathname === "/api/tools/status") {
     const policy = options.getPolicy();
-    const confirmations = await store.listConfirmations(50);
+    const rawConfirmations = await store.listConfirmations(50);
+    const confirmations = hideDm
+      ? rawConfirmations.filter((c) => !dmChatIdSet.has(c.chatId))
+      : rawConfirmations;
     if (!options.toolGateway) {
       return jsonResp(200, {
         enabled: false,
@@ -838,8 +882,12 @@ export async function dispatchWebConsoleRequest(
     const spaceId = url.searchParams.get("spaceId") ?? undefined;
     const visRaw = url.searchParams.get("visibility") ?? undefined;
     const parsedVis = visRaw ? MemoryVisibilitySchema.safeParse(visRaw) : null;
+    if (hideDm && chatId && dmChatIdSet.has(chatId)) {
+      return jsonResp(403, { error: "dm_export_hidden_in_team_console" });
+    }
     const snapshot = await store.getGraphSnapshot({
       ...(chatId ? { chatId } : {}),
+      ...(dmChatIds.length > 0 ? { excludeChatIds: dmChatIds } : {}),
       ...(spaceId ? { spaceId } : {}),
       ...(parsedVis?.success
         ? { visibility: parsedVis.data as MemoryVisibility }

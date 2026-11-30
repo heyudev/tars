@@ -16,6 +16,11 @@
       "publishSpace": "default",
       "defaultVisibility": "shared"
     },
+    "directMessages": {
+      "enabled": true,
+      "ambientCollect": true,
+      "readableSpaces": ["default"]
+    },
     "tools": {
       "enabled": true,
       "autoFetchFeishuLinks": true,

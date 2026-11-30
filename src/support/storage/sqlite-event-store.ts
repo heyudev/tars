@@ -2367,9 +2367,22 @@ export class SqliteEventStore
     };
   }
 
+  async listDirectMessageChatIds(): Promise<string[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT chat_id AS id FROM events WHERE is_direct_message = 1
+         UNION
+         SELECT DISTINCT origin_chat_id AS id FROM entities
+         WHERE kind = 'chat' AND metadata_json LIKE '%"isDirectMessage":true%'`,
+      )
+      .all() as Array<{ id: string }>;
+    return rows.map((r) => r.id).filter(Boolean);
+  }
+
   async getGraphSnapshot(options?: {
     readonly workspaceId?: string;
     readonly chatId?: string;
+    readonly excludeChatIds?: readonly string[];
     readonly spaceId?: string;
     readonly kind?: EntityKind;
     readonly visibility?: MemoryVisibility;
@@ -2384,6 +2397,9 @@ export class SqliteEventStore
     const entityArgs: (string | number)[] = [];
     const memWhere: string[] = ["1=1"];
     const memArgs: (string | number)[] = [];
+    const excludeSet = new Set(
+      (options?.excludeChatIds ?? []).filter((id) => id.trim().length > 0),
+    );
 
     if (options?.workspaceId) {
       entityWhere.push("workspace_id = ?");
@@ -2396,6 +2412,18 @@ export class SqliteEventStore
       entityArgs.push(options.chatId);
       memWhere.push("origin_chat_id = ?");
       memArgs.push(options.chatId);
+    }
+    if (excludeSet.size > 0) {
+      const excluded = [...excludeSet];
+      const placeholders = excluded.map(() => "?").join(",");
+      entityWhere.push(
+        `NOT (origin_chat_id IN (${placeholders}) AND (visibility = 'chat' OR kind = 'chat'))`,
+      );
+      entityArgs.push(...excluded);
+      memWhere.push(
+        `NOT (origin_chat_id IN (${placeholders}) AND visibility = 'chat')`,
+      );
+      memArgs.push(...excluded);
     }
     if (options?.spaceId) {
       entityWhere.push("space_id = ?");

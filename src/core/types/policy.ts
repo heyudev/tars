@@ -29,6 +29,18 @@ export const MemorySpacePolicySchema = z.object({
 });
 export type MemorySpacePolicy = z.infer<typeof MemorySpacePolicySchema>;
 
+export const DirectMessagePolicySchema = z.object({
+  /** Allow teammates to DM Tars directly without manually listing every personal DM chatId in `chats`. */
+  enabled: z.boolean().default(true),
+  /** Optional mode override for unlisted DMs (defaults to `defaults.mode`). */
+  mode: ChatRunModeSchema.optional(),
+  /** Capture private per-DM memories (hard-locked to `visibility: "chat"`, never published to shared spaces). */
+  ambientCollect: z.boolean().default(true),
+  /** Shared team spaces a teammate can read from inside their DM with Tars. */
+  readableSpaces: z.array(z.string().min(1)).default(["default"]),
+});
+export type DirectMessagePolicy = z.infer<typeof DirectMessagePolicySchema>;
+
 export const ToolsPolicySchema = z.object({
   /** Whether external IM skill tools (e.g. lark-cli docs/sheets/base/whiteboard) are enabled. */
   enabled: z.boolean().default(true),
@@ -119,6 +131,7 @@ export const PolicyDefaultsSchema = z.object({
   proactiveLevel: ProactiveLevelSchema.default("balanced"),
   onJoin: OnJoinPolicySchema.default({}),
   memorySpaces: MemorySpacePolicySchema.default({}),
+  directMessages: DirectMessagePolicySchema.default({}),
   tools: ToolsPolicySchema.default({}),
   quietHours: QuietHoursSchema.nullable().default(null),
   debounce: DebouncePolicySchema.default({}),
@@ -183,14 +196,45 @@ export interface EffectiveChatPolicy {
 
 /**
  * Resolves the effective deterministic policy for a given chatId.
- * Chats not listed in `policy.chats` are disabled by default (allowlist model).
+ * - Group chats not listed in `policy.chats` are disabled by default (allowlist model).
+ * - Direct messages (1:1 p2p) follow `policy.defaults.directMessages` when unlisted, AND
+ *   ALWAYS hard-lock `memorySpaces.publishSpace = null` + `defaultVisibility = "chat"` so
+ *   personal DM knowledge can NEVER leak into team shared spaces.
  */
 export function resolveEffectiveChatPolicy(
   policy: PolicyConfig,
   chatId: string,
+  options?: { readonly isDirectMessage?: boolean },
 ): EffectiveChatPolicy {
+  const isDm = Boolean(options?.isDirectMessage);
   const override = policy.chats[chatId];
   if (!override) {
+    if (isDm && policy.defaults.directMessages.enabled) {
+      const dm = policy.defaults.directMessages;
+      return {
+        chatId,
+        enabled: true,
+        mode: dm.mode ?? policy.defaults.mode,
+        replyMode: policy.defaults.replyMode,
+        proactiveLevel: policy.defaults.proactiveLevel,
+        onJoin: policy.defaults.onJoin,
+        memorySpaces: {
+          ambientCollect: dm.ambientCollect,
+          readableSpaces: dm.readableSpaces,
+          publishSpace: null,
+          defaultVisibility: "chat",
+        },
+        tools: policy.defaults.tools,
+        profiles: ["general_discussion", "project_followup", "tech_support"],
+        quietHours: policy.defaults.quietHours,
+        debounce: policy.defaults.debounce,
+        rateLimits: policy.defaults.rateLimits,
+        highPriorityKeywords: policy.defaults.highPriorityKeywords,
+        allowedActionTypes: policy.defaults.allowedActionTypes,
+        autoExecuteL2Types: policy.defaults.autoExecuteL2Types,
+      };
+    }
+
     return {
       chatId,
       enabled: false,
@@ -198,7 +242,13 @@ export function resolveEffectiveChatPolicy(
       replyMode: policy.defaults.replyMode,
       proactiveLevel: policy.defaults.proactiveLevel,
       onJoin: policy.defaults.onJoin,
-      memorySpaces: policy.defaults.memorySpaces,
+      memorySpaces: isDm
+        ? {
+            ...policy.defaults.memorySpaces,
+            publishSpace: null,
+            defaultVisibility: "chat",
+          }
+        : policy.defaults.memorySpaces,
       tools: policy.defaults.tools,
       profiles: [],
       quietHours: policy.defaults.quietHours,
@@ -217,6 +267,16 @@ export function resolveEffectiveChatPolicy(
     silenceWindowMs,
     override.debounce?.maxWaitMs ?? policy.defaults.debounce.maxWaitMs,
   );
+
+  const resolvedPublishSpace = isDm
+    ? null
+    : override.memorySpaces?.publishSpace !== undefined
+      ? override.memorySpaces.publishSpace
+      : policy.defaults.memorySpaces.publishSpace;
+  const resolvedDefaultVisibility = isDm
+    ? ("chat" as const)
+    : (override.memorySpaces?.defaultVisibility ??
+      policy.defaults.memorySpaces.defaultVisibility);
 
   return {
     chatId,
@@ -246,13 +306,8 @@ export function resolveEffectiveChatPolicy(
       readableSpaces:
         override.memorySpaces?.readableSpaces ??
         policy.defaults.memorySpaces.readableSpaces,
-      publishSpace:
-        override.memorySpaces?.publishSpace !== undefined
-          ? override.memorySpaces.publishSpace
-          : policy.defaults.memorySpaces.publishSpace,
-      defaultVisibility:
-        override.memorySpaces?.defaultVisibility ??
-        policy.defaults.memorySpaces.defaultVisibility,
+      publishSpace: resolvedPublishSpace,
+      defaultVisibility: resolvedDefaultVisibility,
     },
     tools: {
       enabled: override.tools?.enabled ?? policy.defaults.tools.enabled,

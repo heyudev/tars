@@ -193,6 +193,7 @@ export interface MemoryGraphStore {
   getGraphSnapshot(options?: {
     readonly workspaceId?: string;
     readonly chatId?: string;
+    readonly excludeChatIds?: readonly string[];
     readonly spaceId?: string;
     readonly kind?: EntityKind;
     readonly visibility?: MemoryVisibility;

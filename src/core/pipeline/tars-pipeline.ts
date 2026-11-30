@@ -284,6 +284,7 @@ export class TarsPipeline {
     const chatPolicy = resolveEffectiveChatPolicy(
       this.getPolicy(),
       event.scope.chatId,
+      { isDirectMessage: Boolean(event.isDirectMessage) },
     );
     if (!chatPolicy.enabled || chatPolicy.mode === "off") {
       this.onUnlistedChat?.(event.scope.chatId, event.kind);
@@ -314,6 +315,7 @@ export class TarsPipeline {
     const chatPolicy = resolveEffectiveChatPolicy(
       this.getPolicy(),
       event.scope.chatId,
+      { isDirectMessage: Boolean(event.isDirectMessage) },
     );
     if (!chatPolicy.enabled || chatPolicy.mode === "off") {
       this.onUnlistedChat?.(event.scope.chatId, event.kind);
@@ -621,12 +623,24 @@ export class TarsPipeline {
     windowKey: string,
     chatId: string,
   ): Promise<PipelineEvaluationTrace | null> {
-    const chatPolicy = resolveEffectiveChatPolicy(this.getPolicy(), chatId);
-    const snapshot = await this.aggregator.prepareEvaluationSnapshot(
+    const initialPolicy = resolveEffectiveChatPolicy(this.getPolicy(), chatId);
+    const rawSnapshot = await this.aggregator.prepareEvaluationSnapshot(
       windowKey,
-      chatPolicy,
+      initialPolicy,
     );
-    if (!snapshot) return null;
+    if (!rawSnapshot) return null;
+
+    const isDirectMessage =
+      rawSnapshot.newEvents.some((e) => Boolean(e.isDirectMessage)) ||
+      rawSnapshot.recentContextEvents.some((e) => Boolean(e.isDirectMessage));
+    const chatPolicy = isDirectMessage
+      ? resolveEffectiveChatPolicy(this.getPolicy(), chatId, {
+          isDirectMessage: true,
+        })
+      : initialPolicy;
+    const snapshot = isDirectMessage
+      ? { ...rawSnapshot, policy: chatPolicy }
+      : rawSnapshot;
 
     const botName = this.getBotName();
     const triageResult = await this.triage.evaluate(snapshot, botName);

@@ -256,4 +256,90 @@ describe("Embedded Web Console API & UI", () => {
       store.close();
     }
   });
+
+  it("hides private DM memories, entities, traces, exports, and bundle previews on the team Web Console by default", async () => {
+    const store = new SqliteEventStore({ dbPath: ":memory:" });
+    const policy = PolicyConfigSchema.parse({
+      chats: {
+        oc_team: { name: "Team Group", enabled: true, mode: "live" },
+      },
+    });
+    const opts = {
+      store,
+      getPolicy: () => policy,
+      getBotName: () => "Tars",
+    };
+
+    try {
+      // Persist one DM event + one private DM memory + one shared team memory.
+      await store.recordEventIfNew({
+        eventId: "evt_dm_secret",
+        kind: "message.received",
+        occurredAtMs: 1_000,
+        scope: { workspaceId: "ws_1", channel: "feishu", chatId: "oc_dm_alice" },
+        actor: { id: "ou_alice", kind: "user" },
+        isDirectMessage: true,
+        text: "这是我的私人备忘",
+      });
+      await store.upsertMemory({
+        workspaceId: "ws_1",
+        category: "knowledge",
+        knowledgeType: "know_what",
+        title: "私人备忘",
+        content: "绝密私人备忘内容",
+        visibility: "chat",
+        originChatId: "oc_dm_alice",
+        sourceEventIds: ["evt_dm_secret"],
+        entityIds: [],
+        nowMs: 1_000,
+      });
+      await store.upsertMemory({
+        workspaceId: "ws_1",
+        category: "knowledge",
+        knowledgeType: "know_what",
+        title: "团队公开规范",
+        content: "公开规范正文",
+        visibility: "shared",
+        spaceId: "default",
+        originChatId: "oc_team",
+        sourceEventIds: [],
+        entityIds: [],
+        nowMs: 1_100,
+      });
+
+      const ovRes = await dispatchWebConsoleRequest(
+        { method: "GET", url: "/api/overview" },
+        opts,
+      );
+      const ov = JSON.parse(ovRes.body) as {
+        counts: { memories: number };
+        dmPrivacyGuard: { hideDmInTeamConsole: boolean; hiddenDmChatCount: number };
+      };
+      expect(ov.dmPrivacyGuard.hideDmInTeamConsole).toBe(true);
+      expect(ov.dmPrivacyGuard.hiddenDmChatCount).toBe(1);
+      expect(ov.counts.memories).toBe(1);
+
+      const graphRes = await dispatchWebConsoleRequest(
+        { method: "GET", url: "/api/graph" },
+        opts,
+      );
+      expect(graphRes.body).toContain("团队公开规范");
+      expect(graphRes.body).not.toContain("绝密私人备忘内容");
+
+      const mdRes = await dispatchWebConsoleRequest(
+        { method: "GET", url: "/api/export/markdown" },
+        opts,
+      );
+      expect(mdRes.body).toContain("团队公开规范");
+      expect(mdRes.body).not.toContain("绝密私人备忘内容");
+
+      const dmBundleRes = await dispatchWebConsoleRequest(
+        { method: "GET", url: "/api/bundle?chatId=oc_dm_alice" },
+        opts,
+      );
+      expect(dmBundleRes.status).toBe(403);
+    } finally {
+      store.close();
+    }
+  });
 });

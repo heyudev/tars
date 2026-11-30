@@ -858,7 +858,7 @@ function renderWikiReader() {
       '<div class="wiki-title-row"><h1 class="wiki-title">' + esc(overviewData?.botName || "Tars") + ' 团队结构化知识库</h1>' +
         '<div style="display:flex;gap:8px"><button class="btn primary" id="homeNewMem">+ 新建知识页</button><button class="btn" id="homeGoTools">从飞书文档导入</button></div>' +
       '</div>' +
-      '<div class="notice-box">知识库以「原子知识单元」为基础存储，左侧支持在 <strong>3+2 分类 / 空间×群聊 / 动态主题 / 事项与系统 / 治理状态</strong> 5 个正交维度之间一键切换树形目录，不复制数据、不冲突。</div>' +
+      '<div class="notice-box">知识库以「原子知识单元」为基础存储，左侧支持在 <strong>3+2 分类 / 空间×群聊 / 动态主题 / 事项与系统 / 治理状态</strong> 5 个正交维度之间一键切换树形目录，不复制数据、不冲突。<br/>🔒 <strong>团队隐私隔离已开启</strong>：成员与 Tars 的私聊记忆强制仅本人私聊可见，已自动从团队控制台、共享知识库与导出文档中隐藏。</div>' +
       '<div class="kpi-grid">' +
         '<div class="kpi"><div class="kpi-lbl">生效知识页</div><div class="kpi-num">' + activeCount + '</div></div>' +
         '<div class="kpi"><div class="kpi-lbl">Know-what（事实/口径/承诺）</div><div class="kpi-num">' + kw + '</div></div>' +
@@ -1138,13 +1138,16 @@ async function loadToolsPanel() {
           '<div class="card-actions"><span style="color:var(--accent-2);font-size:12px">✅ 读取成功</span><button class="btn success" id="btnSaveFetchedToWiki">+ 沉淀为 Tars Wiki 知识页</button></div>' +
           '<pre class="md-preview" style="max-height:220px;overflow:auto;margin-top:6px">' + esc(excerpt.slice(0, 4000)) + '</pre>';
         document.getElementById("btnSaveFetchedToWiki").onclick = () => {
+          const identityUsed = resp.result.identityUsed || document.getElementById("toolDocIdentity").value;
+          const isUserIdentity = identityUsed === "user";
           openMemoryModal({
             title: "飞书文档导入：" + doc.slice(-18),
             knowledgeType: "know_what",
             content: excerpt.slice(0, 3500),
-            visibility: "shared",
-            spaceId: "default",
+            visibility: isUserIdentity ? "chat" : "shared",
+            spaceId: isUserIdentity ? "" : "default",
             topics: ["飞书文档"],
+            fromUserIdentity: isUserIdentity,
           });
         };
       } else {
@@ -1497,8 +1500,12 @@ function openEntityModal(ent) {
 
 function openMemoryModal(mem) {
   const isEdit = Boolean(mem && mem.memoryId);
+  const userIdentityWarning = mem?.fromUserIdentity
+    ? '<div class="alert-box">⚠️ <strong>个人权限来源提示（--as user）</strong>：该内容通过个人身份读取，已默认设为「仅私有隔离（chat）」，不会暴露给任何飞书群聊。仅当你确认内容对团队全员可见或已完成脱敏时，再手动切换为「共享空间（shared）」。</div>'
+    : '';
   openModal(
     '<h3>' + (isEdit ? "编辑知识页" : "新建知识页") + '</h3>' +
+    userIdentityWarning +
     '<label>标题<input id="mTitle" value="' + esc(mem?.title || "") + '" /></label>' +
     '<label>一级分类 (MECE)<select id="mKType">' + [
       ["know_what", "Know-what（事实/口径/规则/决策承诺）"],

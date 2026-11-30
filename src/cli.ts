@@ -233,6 +233,7 @@ async function main(): Promise<void> {
       getPolicy: () => currentPolicy,
       getBotName: () => adapter.getBotDisplayName(),
       ...(toolGateway ? { toolGateway } : {}),
+      includeDmInConsole: config.web.includeDmInConsole,
       host: config.web.host,
       port: config.web.port,
       ...(config.web.authToken !== undefined

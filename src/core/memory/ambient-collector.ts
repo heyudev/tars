@@ -39,7 +39,12 @@ export interface AmbientCollectorOptions {
 function resolveEffectiveVisibility(
   hint: MemoryVisibility,
   policy: EffectiveChatPolicy,
+  isDirectMessage = false,
 ): { readonly visibility: MemoryVisibility; readonly spaceId?: string } {
+  // HARD PRIVACY INVARIANT: Direct messages NEVER publish into team shared spaces.
+  if (isDirectMessage) {
+    return { visibility: "chat" };
+  }
   const spaces = policy.memorySpaces;
   if (!spaces.publishSpace) {
     return { visibility: "chat" };
@@ -432,6 +437,9 @@ export class AmbientCollector {
 
     const nowMs = this.clock.nowMs();
     const { workspaceId, chatId } = input.scope;
+    const isDirectMessage = input.events.some((e) =>
+      Boolean(e.isDirectMessage),
+    );
     let entitiesUpserted = 0;
     let relationsUpserted = 0;
     let memoriesUpserted = 0;
@@ -440,18 +448,26 @@ export class AmbientCollector {
     let conflictsMarked = 0;
 
     // 1. Deterministic structural graph links (zero LLM cost): chat node + participants.
-    const chatVis = resolveEffectiveVisibility("shared", input.policy);
+    const chatVis = resolveEffectiveVisibility(
+      "shared",
+      input.policy,
+      isDirectMessage,
+    );
     const chatEntity = await this.memoryStore.upsertEntity({
       workspaceId,
       kind: "chat",
       canonicalName: input.policy.name ?? chatId,
       aliases: [chatId],
-      summary: input.policy.staticContext?.summary ?? `群聊 ${chatId}`,
+      summary:
+        input.policy.staticContext?.summary ??
+        (isDirectMessage ? `私聊会话 ${chatId}` : `群聊 ${chatId}`),
       visibility: chatVis.visibility,
       ...(chatVis.spaceId !== undefined ? { spaceId: chatVis.spaceId } : {}),
       originChatId: chatId,
       confidence: 1,
-      metadata: { chatId },
+      metadata: isDirectMessage
+        ? { chatId, isDirectMessage: true }
+        : { chatId },
       nowMs,
     });
     entitiesUpserted += 1;
@@ -542,7 +558,11 @@ export class AmbientCollector {
       const latestEvtId = substantive[substantive.length - 1]?.eventId;
 
       for (const item of res.value.entities) {
-        const vis = resolveEffectiveVisibility(item.scopeHint, input.policy);
+        const vis = resolveEffectiveVisibility(
+          item.scopeHint,
+          input.policy,
+          isDirectMessage,
+        );
         const saved = await this.memoryStore.upsertEntity({
           workspaceId,
           kind: item.kind,
@@ -593,7 +613,7 @@ export class AmbientCollector {
         const relVis =
           from.visibility === "chat" || to.visibility === "chat"
             ? { visibility: "chat" as const }
-            : resolveEffectiveVisibility("shared", input.policy);
+            : resolveEffectiveVisibility("shared", input.policy, isDirectMessage);
 
         await this.memoryStore.upsertRelation({
           workspaceId,
@@ -622,7 +642,11 @@ export class AmbientCollector {
           continue;
         }
 
-        const vis = resolveEffectiveVisibility(mem.scopeHint, input.policy);
+        const vis = resolveEffectiveVisibility(
+          mem.scopeHint,
+          input.policy,
+          isDirectMessage,
+        );
         const evidence: MemoryEvidence = {
           eventId: groundingEvt.eventId,
           chatId,
@@ -684,12 +708,16 @@ export class AmbientCollector {
         };
 
         const lookupTitle = mem.targetMemoryTitle ?? mem.title;
+        // Private DMs may only supersede/dispute their own private DM memories, NEVER shared team memories.
+        const mutationReadableSpaces = isDirectMessage
+          ? []
+          : input.policy.memorySpaces.readableSpaces;
         if (mem.updateMode === "supersede") {
           const existing = await this.memoryStore.findActiveMemoryByTitle({
             workspaceId,
             title: lookupTitle,
             chatId,
-            readableSpaces: input.policy.memorySpaces.readableSpaces,
+            readableSpaces: mutationReadableSpaces,
           });
           if (existing) {
             await this.memoryStore.supersedeMemory(existing.memoryId, baseInput);
@@ -702,7 +730,7 @@ export class AmbientCollector {
             workspaceId,
             title: lookupTitle,
             chatId,
-            readableSpaces: input.policy.memorySpaces.readableSpaces,
+            readableSpaces: mutationReadableSpaces,
           });
           if (existing) {
             const competing = await this.memoryStore.upsertMemory({

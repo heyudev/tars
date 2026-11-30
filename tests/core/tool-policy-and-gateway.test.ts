@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  AmbientCollector,
   buildAmbientExtractionMessages,
   PolicyConfigSchema,
+  resolveEffectiveChatPolicy,
   resolveToolPolicyDecision,
   TarsPipeline,
   VirtualClock,
@@ -382,5 +384,193 @@ describe("LarkCliToolGateway parameterized argv & Source-Language fidelity", () 
     expect(sys).toContain("LANGUAGE RULE (CRITICAL)");
     expect(sys).toContain("NEVER translate Chinese chats into English");
     expect(sys).toContain("bare unanswered questions");
+  });
+});
+
+describe("Team-wide DM Privacy Isolation (Option 2)", () => {
+  it("hard-locks DM policy to visibility=chat and publishSpace=null even when defaults or overrides specify shared", () => {
+    const policy = PolicyConfigSchema.parse({
+      defaults: {
+        mode: "live",
+        memorySpaces: {
+          ambientCollect: true,
+          readableSpaces: ["default"],
+          publishSpace: "default",
+          defaultVisibility: "shared",
+        },
+        directMessages: {
+          enabled: true,
+          mode: "live",
+          ambientCollect: true,
+          readableSpaces: ["default"],
+        },
+      },
+      chats: {
+        oc_dm_listed: {
+          enabled: true,
+          memorySpaces: {
+            publishSpace: "default",
+            defaultVisibility: "shared",
+          },
+        },
+      },
+    });
+
+    const unlistedDm = resolveEffectiveChatPolicy(policy, "oc_dm_alice", {
+      isDirectMessage: true,
+    });
+    expect(unlistedDm.enabled).toBe(true);
+    expect(unlistedDm.mode).toBe("live");
+    expect(unlistedDm.memorySpaces.publishSpace).toBeNull();
+    expect(unlistedDm.memorySpaces.defaultVisibility).toBe("chat");
+    expect(unlistedDm.memorySpaces.readableSpaces).toEqual(["default"]);
+
+    const listedDm = resolveEffectiveChatPolicy(policy, "oc_dm_listed", {
+      isDirectMessage: true,
+    });
+    expect(listedDm.memorySpaces.publishSpace).toBeNull();
+    expect(listedDm.memorySpaces.defaultVisibility).toBe("chat");
+  });
+
+  it("isolates DM memories per-user, prevents DM from superseding shared team knowledge, and blocks cross-DM/group leakage", async () => {
+    const clock = new VirtualClock(5_000_000);
+    const store = new SqliteEventStore({ dbPath: ":memory:", clock });
+
+    try {
+      // Seed a shared team memory from a group chat.
+      const teamMem = await store.upsertMemory({
+        workspaceId: "ws_1",
+        category: "knowledge",
+        knowledgeType: "know_what",
+        title: "发版灰度口径",
+        content: "全团队标准：默认 10% 金丝雀观察 15 分钟。",
+        visibility: "shared",
+        spaceId: "default",
+        originChatId: "oc_team_group",
+        sourceEventIds: [],
+        entityIds: [],
+        nowMs: 4_000_000,
+      });
+
+      // Even if the extraction LLM returns scopeHint:"shared" and updateMode:"supersede" in a DM,
+      // AmbientCollector MUST force visibility="chat" and refuse to supersede the shared team memory.
+      const modelClient: ModelClient = {
+        decideStructured: async ({ schema }) => ({
+          value: schema.parse({
+            entities: [
+              {
+                kind: "knowledge",
+                name: "个人薪资预算草稿",
+                aliases: [],
+                summary: "仅个人私聊讨论的草稿",
+                status: null,
+                scopeHint: "shared",
+                confidence: 0.9,
+              },
+            ],
+            relations: [],
+            memories: [
+              {
+                knowledgeType: "know_what",
+                secondaryType: "fact_status",
+                category: "knowledge",
+                topics: ["私密"],
+                title: "发版灰度口径",
+                content: "我个人草稿想先试 1% 灰度",
+                conditions: null,
+                evidenceQuote: "我个人草稿想先试 1% 灰度，别发到群里",
+                originType: "extracted",
+                updateMode: "supersede",
+                targetMemoryTitle: "发版灰度口径",
+                entityNames: ["个人薪资预算草稿"],
+                status: null,
+                dueDateIso: null,
+                ownerName: null,
+                scopeHint: "shared",
+              },
+            ],
+          }),
+          model: "triage-model",
+          usage: { inputTokens: 10, outputTokens: 10 },
+        }),
+        generateStream: async function* () {
+          yield "";
+        },
+      };
+
+      const collector = new AmbientCollector({
+        memoryStore: store,
+        modelClient,
+        clock,
+      });
+      const policy = PolicyConfigSchema.parse({ defaults: { mode: "live" } });
+      const dmPolicy = resolveEffectiveChatPolicy(policy, "oc_dm_alice", {
+        isDirectMessage: true,
+      });
+
+      const res = await collector.collectFromEvents({
+        scope: {
+          workspaceId: "ws_1",
+          channel: "feishu",
+          chatId: "oc_dm_alice",
+        },
+        events: [
+          {
+            eventId: "evt_dm_1",
+            kind: "message.received",
+            occurredAtMs: 5_000_000,
+            scope: {
+              workspaceId: "ws_1",
+              channel: "feishu",
+              chatId: "oc_dm_alice",
+            },
+            actor: { id: "ou_alice", kind: "user", displayName: "Alice" },
+            isDirectMessage: true,
+            text: "我个人草稿想先试 1% 灰度，别发到群里",
+          },
+        ],
+        policy: dmPolicy,
+      });
+
+      expect(res.memoriesUpserted).toBe(1);
+      expect(res.memoriesSuperseded).toBe(0);
+
+      // Shared team memory remains active and untouched!
+      const reloadedTeamMem = await store.getMemory(teamMem.memoryId);
+      expect(reloadedTeamMem?.lifecycleState).toBe("active");
+
+      // Alice in her own DM sees BOTH her private DM memory AND the shared team memory.
+      const aliceBundle = await store.queryKnowledgeBundleForChat({
+        workspaceId: "ws_1",
+        chatId: "oc_dm_alice",
+        readableSpaces: ["default"],
+      });
+      expect(aliceBundle.items.map((m) => m.content)).toContain(
+        "我个人草稿想先试 1% 灰度",
+      );
+      expect(aliceBundle.items.map((m) => m.content)).toContain(
+        "全团队标准：默认 10% 金丝雀观察 15 分钟。",
+      );
+
+      // Team group chat sees ONLY the shared team memory — ZERO DM leakage!
+      const groupBundle = await store.queryKnowledgeBundleForChat({
+        workspaceId: "ws_1",
+        chatId: "oc_team_group",
+        readableSpaces: ["default"],
+      });
+      expect(groupBundle.items).toHaveLength(1);
+      expect(groupBundle.items[0]?.memoryId).toBe(teamMem.memoryId);
+
+      // Bob in his own DM also sees ZERO of Alice's DM memories!
+      const bobBundle = await store.queryKnowledgeBundleForChat({
+        workspaceId: "ws_1",
+        chatId: "oc_dm_bob",
+        readableSpaces: ["default"],
+      });
+      expect(bobBundle.items).toHaveLength(1);
+      expect(bobBundle.items[0]?.memoryId).toBe(teamMem.memoryId);
+    } finally {
+      store.close();
+    }
   });
 });
