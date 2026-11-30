@@ -47,11 +47,11 @@ describe("Embedded Web Console API & UI", () => {
       );
       expect(uiRes.status).toBe(200);
       expect(uiRes.body).toContain("TeamBot");
-      expect(uiRes.body).toContain("结构化 Wiki");
-      expect(uiRes.body).toContain("3+2 分类");
-      expect(uiRes.body).toContain("飞书技能 &amp; L2 审批");
+      expect(uiRes.body).toContain("知识百科");
+      expect(uiRes.body).toContain("按分类");
+      expect(uiRes.body).toContain("飞书连接");
       expect(uiRes.body).toContain("关系图谱");
-      expect(uiRes.body).toContain("群视角");
+      expect(uiRes.body).toContain("群聊与成员");
 
       // 2) API rejects missing auth token.
       const unauth = await dispatchWebConsoleRequest(

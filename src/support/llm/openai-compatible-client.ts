@@ -95,6 +95,7 @@ export class OpenAICompatibleModelClient implements ModelClient {
               model,
               messages: input.messages,
               temperature: 0.1,
+              max_tokens: 2048,
               response_format: { type: "json_object" },
               ...(this.reasoningEffort !== undefined
                 ? { reasoning_effort: this.reasoningEffort }
