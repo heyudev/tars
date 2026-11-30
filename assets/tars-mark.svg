@@ -1,53 +1,82 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
   <defs>
-    <radialGradient id="bgGrad" cx="256" cy="240" r="320" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#141E3F" />
-      <stop offset="58%" stop-color="#0B1126" />
-      <stop offset="100%" stop-color="#070B18" />
+    <radialGradient id="spaceBg" cx="256" cy="236" r="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D1D3E" />
+      <stop offset="52%" stop-color="#060B18" />
+      <stop offset="100%" stop-color="#03050C" />
     </radialGradient>
-    <linearGradient id="leftTopGrad" x1="118" y1="126" x2="252" y2="200" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#F5F9FF" />
-      <stop offset="65%" stop-color="#DCE9FF" />
-      <stop offset="100%" stop-color="#B8D2FF" />
+    <radialGradient id="coreAura" cx="256" cy="186" r="175" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.34" />
+      <stop offset="45%" stop-color="#2563EB" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#03050C" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="titaniumTop" x1="120" y1="128" x2="392" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4B5A70" />
+      <stop offset="28%" stop-color="#2A3446" />
+      <stop offset="50%" stop-color="#1A2231" />
+      <stop offset="72%" stop-color="#2E3A4E" />
+      <stop offset="100%" stop-color="#4E5E76" />
     </linearGradient>
-    <linearGradient id="rightTopGrad" x1="260" y1="126" x2="394" y2="200" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#DCE9FF" />
-      <stop offset="100%" stop-color="#9DC2FF" />
+    <linearGradient id="titaniumStem" x1="216" y1="208" x2="296" y2="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3C495E" />
+      <stop offset="45%" stop-color="#1E2738" />
+      <stop offset="100%" stop-color="#121826" />
     </linearGradient>
-    <linearGradient id="leftStemGrad" x1="214" y1="210" x2="250" y2="392" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#EEF4FF" />
-      <stop offset="60%" stop-color="#B6C6E8" />
-      <stop offset="100%" stop-color="#8998BF" />
+    <linearGradient id="seamVert" x1="256" y1="128" x2="256" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67E8F9" />
+      <stop offset="45%" stop-color="#22D3EE" />
+      <stop offset="100%" stop-color="#2563EB" />
     </linearGradient>
-    <linearGradient id="rightStemGrad" x1="262" y1="210" x2="298" y2="392" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#EEF4FF" />
-      <stop offset="55%" stop-color="#9EB8FF" />
-      <stop offset="100%" stop-color="#6084FF" />
-    </linearGradient>
-    <radialGradient id="beaconGlow" cx="256" cy="162" r="24" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#67E8F9" stop-opacity="1" />
-      <stop offset="48%" stop-color="#22D3EE" stop-opacity="0.7" />
+    <linearGradient id="seamHoriz" x1="124" y1="202" x2="388" y2="202" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0" />
+      <stop offset="15%" stop-color="#22D3EE" stop-opacity="0.9" />
+      <stop offset="50%" stop-color="#A5F3FC" stop-opacity="1" />
+      <stop offset="85%" stop-color="#22D3EE" stop-opacity="0.9" />
       <stop offset="100%" stop-color="#22D3EE" stop-opacity="0" />
+    </linearGradient>
+    <radialGradient id="lensGlow" cx="256" cy="162" r="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ECFEFF" stop-opacity="1" />
+      <stop offset="32%" stop-color="#22D3EE" stop-opacity="0.95" />
+      <stop offset="68%" stop-color="#0284C7" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#0284C7" stop-opacity="0" />
     </radialGradient>
   </defs>
 
-  <!-- Deep Midnight Indigo Backdrop -->
-  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#bgGrad)" />
+  <!-- Deep Space Obsidian Backdrop -->
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#spaceBg)" />
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#coreAura)" />
 
-  <!-- Top-Left Chamfered Monolith with Center Diamond Notch -->
-  <polygon points="128,128 249,128 249,138 225,162 249,186 249,196 128,196 120,188 120,136" fill="url(#leftTopGrad)" />
+  <!-- Subtle Aerospace HUD Telemetry Rings -->
+  <circle cx="256" cy="256" r="220" stroke="#38BDF8" stroke-opacity="0.14" stroke-width="1.5" />
+  <circle cx="256" cy="256" r="196" stroke="#38BDF8" stroke-opacity="0.22" stroke-width="1.2" stroke-dasharray="140 24 80 18" />
+  <circle cx="256" cy="256" r="172" stroke="#60A5FA" stroke-opacity="0.14" stroke-width="1" stroke-dasharray="48 16 110 20" />
+  <line x1="256" y1="36" x2="256" y2="54" stroke="#38BDF8" stroke-opacity="0.35" stroke-width="2" />
+  <line x1="256" y1="458" x2="256" y2="476" stroke="#38BDF8" stroke-opacity="0.35" stroke-width="2" />
 
-  <!-- Top-Right Chamfered Monolith with Center Diamond Notch -->
-  <polygon points="263,128 384,128 392,136 392,188 384,196 263,196 263,186 287,162 263,138" fill="url(#rightTopGrad)" />
+  <!-- Glowing Energy Seam Conduits Behind/Between Monolith Slabs -->
+  <line x1="132" y1="201" x2="380" y2="201" stroke="url(#seamHoriz)" stroke-width="5" stroke-linecap="round" />
+  <line x1="256" y1="162" x2="256" y2="388" stroke="url(#seamVert)" stroke-width="6" stroke-linecap="round" />
 
-  <!-- Stem-Left Vertical Monolith Pillar -->
-  <polygon points="216,208 250,208 250,390 223,390 216,383" fill="url(#leftStemGrad)" />
+  <!-- Top-Left Machined Titanium Monolith -->
+  <polygon points="128,128 249,128 249,138 225,162 249,186 249,196 128,196 120,188 120,136"
+    fill="url(#titaniumTop)" stroke="#7DD3FC" stroke-opacity="0.45" stroke-width="2.2" />
 
-  <!-- Stem-Right Vertical Monolith Pillar -->
-  <polygon points="262,208 296,208 296,383 289,390 262,390" fill="url(#rightStemGrad)" />
+  <!-- Top-Right Machined Titanium Monolith -->
+  <polygon points="263,128 384,128 392,136 392,188 384,196 263,196 263,186 287,162 263,138"
+    fill="url(#titaniumTop)" stroke="#7DD3FC" stroke-opacity="0.45" stroke-width="2.2" />
 
-  <!-- Luminous Electric Cyan Signal Beacon Nested in Diamond Core -->
-  <circle cx="256" cy="162" r="22" fill="url(#beaconGlow)" />
-  <circle cx="256" cy="162" r="9.5" fill="#22D3EE" />
-  <circle cx="256" cy="162" r="4" fill="#ECFEFF" />
+  <!-- Stem-Left Machined Titanium Pillar -->
+  <polygon points="216,208 249,208 249,390 223,390 216,383"
+    fill="url(#titaniumStem)" stroke="#60A5FA" stroke-opacity="0.45" stroke-width="2" />
+
+  <!-- Stem-Right Machined Titanium Pillar -->
+  <polygon points="263,208 296,208 296,383 289,390 263,390"
+    fill="url(#titaniumStem)" stroke="#60A5FA" stroke-opacity="0.45" stroke-width="2" />
+
+  <!-- Precision Luminous Diamond Optical Core -->
+  <polygon points="256,142 276,162 256,182 236,162" fill="#06182B" stroke="#22D3EE" stroke-width="2.2" />
+  <circle cx="256" cy="162" r="24" fill="url(#lensGlow)" />
+  <circle cx="256" cy="162" r="12" stroke="#67E8F9" stroke-opacity="0.7" stroke-width="1.4" />
+  <circle cx="256" cy="162" r="6.5" fill="#22D3EE" />
+  <circle cx="256" cy="162" r="3" fill="#FFFFFF" />
 </svg>
