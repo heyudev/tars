@@ -1,3 +1,8 @@
+import type {
+  ActionLevel,
+  ActionType,
+  DeliveryStyle,
+} from "../types/decision.js";
 import type { Scope, UnifiedEvent } from "../types/primitives.js";
 
 export type WindowStatus = "open" | "evaluating" | "evaluated";
@@ -29,6 +34,34 @@ export interface ScheduledTask {
   readonly runAtMs: number;
   readonly status: ScheduledTaskStatus;
   readonly payloadJson?: string;
+}
+
+export type OutboxActionStatus =
+  | "pending"
+  | "awaiting_confirmation"
+  | "sending"
+  | "sent"
+  | "failed"
+  | "unknown"
+  | "cancelled";
+
+export interface OutboxActionRecord {
+  readonly actionId: string;
+  readonly idempotencyKey: string;
+  readonly scope: Scope;
+  readonly actionType: ActionType;
+  readonly level: ActionLevel;
+  readonly deliveryStyle: DeliveryStyle;
+  readonly target: string;
+  readonly content: string;
+  readonly replyToMessageId?: string;
+  readonly proactive: boolean;
+  readonly status: OutboxActionStatus;
+  readonly externalMessageId?: string;
+  readonly error?: string;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+  readonly sentAtMs?: number;
 }
 
 export interface ScopedEventStore {
@@ -77,4 +110,33 @@ export interface WindowAndSchedulerStore {
 
   markTaskDone(taskId: string): Promise<void>;
   cancelTaskByDedupeKey(dedupeKey: string): Promise<void>;
+}
+
+export interface ActionOutboxStore {
+  createAction(record: OutboxActionRecord): Promise<void>;
+  updateActionStatus(
+    actionId: string,
+    update: {
+      readonly status: OutboxActionStatus;
+      readonly updatedAtMs: number;
+      readonly externalMessageId?: string;
+      readonly error?: string;
+      readonly sentAtMs?: number;
+    },
+  ): Promise<void>;
+  getAction(actionId: string): Promise<OutboxActionRecord | null>;
+  countProactiveSentSince(scope: Scope, sinceMs: number): Promise<number>;
+  getLastSentActionInScope(scope: Scope): Promise<OutboxActionRecord | null>;
+  listRecentSentActions(
+    scope: Scope,
+    limit?: number,
+  ): Promise<OutboxActionRecord[]>;
+  recordTokenUsage(input: {
+    readonly scope: Scope;
+    readonly model: string;
+    readonly inputTokens: number;
+    readonly outputTokens: number;
+    readonly recordedAtMs: number;
+  }): Promise<void>;
+  getChatTokensUsedSince(scope: Scope, sinceMs: number): Promise<number>;
 }

@@ -3,9 +3,16 @@ import type {
   ChannelAdapter,
   ChannelCapabilities,
   EventHandler,
+  Scope,
   SendActionInput,
   SendActionResult,
+  StreamSession,
 } from "../../core/index.js";
+import {
+  buildCardKitStreamingSchema,
+  FeishuStreamingCardSession,
+  type FeishuCardKitTransport,
+} from "./streaming-card.js";
 import {
   probeFeishuCapabilities,
   type FeishuBotInfo,
@@ -208,5 +215,127 @@ export class FeishuAdapter implements ChannelAdapter {
       },
     });
     return { messageId: res.data?.message_id ?? "" };
+  }
+
+  async openStreamSession(input: {
+    readonly actionId: string;
+    readonly scope: Scope;
+    readonly replyToMessageId?: string;
+  }): Promise<StreamSession> {
+    const elementId = "zilu_md_body";
+    const transport: FeishuCardKitTransport = {
+      createStreamingCard: async ({ elementId: elId, initialContent }) => {
+        const cardJson = buildCardKitStreamingSchema({
+          elementId: elId,
+          content: initialContent,
+          streamingMode: true,
+        });
+        const res = (await this.client.request({
+          method: "POST",
+          url: "/open-apis/cardkit/v1/cards",
+          data: {
+            type: "card_json",
+            data: JSON.stringify(cardJson),
+          },
+        })) as { data?: { card_id?: string } };
+        const cardId = res.data?.card_id;
+        if (!cardId) {
+          throw new Error("CardKit createStreamingCard did not return card_id");
+        }
+        return { cardId };
+      },
+
+      sendCardMessage: async ({
+        cardId,
+        chatId,
+        replyToMessageId,
+        replyInThread,
+        idempotencyKey,
+      }) => {
+        const content = JSON.stringify({
+          type: "card",
+          data: { card_id: cardId },
+        });
+        if (replyToMessageId) {
+          const res = await this.client.im.v1.message.reply({
+            path: { message_id: replyToMessageId },
+            data: {
+              msg_type: "interactive",
+              content,
+              reply_in_thread: replyInThread,
+              uuid: idempotencyKey,
+            },
+          });
+          return { messageId: res.data?.message_id ?? "" };
+        }
+        const res = await this.client.im.v1.message.create({
+          params: { receive_id_type: "chat_id" },
+          data: {
+            receive_id: chatId,
+            msg_type: "interactive",
+            content,
+            uuid: idempotencyKey,
+          },
+        });
+        return { messageId: res.data?.message_id ?? "" };
+      },
+
+      updateElementContent: async ({
+        cardId,
+        elementId: elId,
+        content,
+        sequence,
+      }) => {
+        await this.client.request({
+          method: "PUT",
+          url: `/open-apis/cardkit/v1/cards/${cardId}/elements/${elId}/content`,
+          data: {
+            content,
+            sequence,
+            uuid: `${input.actionId.slice(0, 40)}-${sequence}`,
+          },
+        });
+      },
+
+      closeStreaming: async ({
+        cardId,
+        sequence,
+        finalContent,
+        attachFeedbackBar,
+      }) => {
+        const finalCard = buildCardKitStreamingSchema({
+          elementId,
+          content: finalContent,
+          streamingMode: false,
+          attachFeedbackBar,
+          actionId: input.actionId,
+        });
+        await this.client.request({
+          method: "PUT",
+          url: `/open-apis/cardkit/v1/cards/${cardId}`,
+          data: {
+            card: {
+              type: "card_json",
+              data: JSON.stringify(finalCard),
+            },
+            sequence,
+            uuid: `${input.actionId.slice(0, 40)}-fin-${sequence}`,
+          },
+        });
+      },
+    };
+
+    const session = new FeishuStreamingCardSession({
+      transport,
+      actionId: input.actionId,
+      chatId: input.scope.chatId,
+      ...(input.replyToMessageId !== undefined
+        ? { replyToMessageId: input.replyToMessageId }
+        : {}),
+      replyInThread: Boolean(input.scope.threadId || input.replyToMessageId),
+      elementId,
+    });
+    await session.open();
+    return session;
   }
 }

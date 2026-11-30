@@ -2,10 +2,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
+  ActionLevel,
+  ActionOutboxStore,
+  ActionType,
   Actor,
   ChannelKind,
   Clock,
+  DeliveryStyle,
   DiscussionWindow,
+  OutboxActionRecord,
+  OutboxActionStatus,
   ScheduledTask,
   ScheduledTaskKind,
   ScheduledTaskStatus,
@@ -64,6 +70,28 @@ interface TaskRow {
   run_at_ms: number;
   status: string;
   payload_json: string | null;
+}
+
+interface OutboxActionRow {
+  action_id: string;
+  idempotency_key: string;
+  workspace_id: string;
+  channel: string;
+  chat_id: string;
+  thread_id: string | null;
+  action_type: string;
+  level: string;
+  delivery_style: string;
+  target: string;
+  content: string;
+  reply_to_message_id: string | null;
+  proactive: number;
+  status: string;
+  external_message_id: string | null;
+  error: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+  sent_at_ms: number | null;
 }
 
 const MIGRATION_001_SQL = `
@@ -130,9 +158,55 @@ CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_due
   ON scheduled_tasks (status, run_at_ms);
 `;
 
+const MIGRATION_003_SQL = `
+CREATE TABLE IF NOT EXISTS outbox_actions (
+  action_id TEXT PRIMARY KEY,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  workspace_id TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  thread_id TEXT,
+  action_type TEXT NOT NULL,
+  level TEXT NOT NULL,
+  delivery_style TEXT NOT NULL,
+  target TEXT NOT NULL,
+  content TEXT NOT NULL,
+  reply_to_message_id TEXT,
+  proactive INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL,
+  external_message_id TEXT,
+  error TEXT,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  sent_at_ms INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_outbox_scope_sent
+  ON outbox_actions (workspace_id, channel, chat_id, thread_id, status, sent_at_ms);
+
+CREATE INDEX IF NOT EXISTS idx_outbox_chat_proactive
+  ON outbox_actions (workspace_id, channel, chat_id, proactive, status, sent_at_ms);
+
+CREATE TABLE IF NOT EXISTS token_usage (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  workspace_id TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  model TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL,
+  output_tokens INTEGER NOT NULL,
+  total_tokens INTEGER NOT NULL,
+  recorded_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_token_usage_chat_time
+  ON token_usage (workspace_id, channel, chat_id, recorded_at_ms);
+`;
+
 const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 1, sql: MIGRATION_001_SQL },
   { version: 2, sql: MIGRATION_002_SQL },
+  { version: 3, sql: MIGRATION_003_SQL },
 ];
 
 export interface SqliteEventStoreOptions {
@@ -144,7 +218,7 @@ export interface SqliteEventStoreOptions {
 }
 
 export class SqliteEventStore
-  implements ScopedEventStore, WindowAndSchedulerStore
+  implements ScopedEventStore, WindowAndSchedulerStore, ActionOutboxStore
 {
   private readonly db: DatabaseSync;
   private readonly clock: Clock;
@@ -442,6 +516,200 @@ export class SqliteEventStore
       .run(this.clock.nowMs(), dedupeKey);
   }
 
+  async createAction(record: OutboxActionRecord): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO outbox_actions (
+          action_id, idempotency_key, workspace_id, channel, chat_id, thread_id,
+          action_type, level, delivery_style, target, content, reply_to_message_id,
+          proactive, status, external_message_id, error,
+          created_at_ms, updated_at_ms, sent_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        record.actionId,
+        record.idempotencyKey,
+        record.scope.workspaceId,
+        record.scope.channel,
+        record.scope.chatId,
+        record.scope.threadId ?? null,
+        record.actionType,
+        record.level,
+        record.deliveryStyle,
+        record.target,
+        record.content,
+        record.replyToMessageId ?? null,
+        record.proactive ? 1 : 0,
+        record.status,
+        record.externalMessageId ?? null,
+        record.error ?? null,
+        record.createdAtMs,
+        record.updatedAtMs,
+        record.sentAtMs ?? null,
+      );
+  }
+
+  async updateActionStatus(
+    actionId: string,
+    update: {
+      readonly status: OutboxActionStatus;
+      readonly updatedAtMs: number;
+      readonly externalMessageId?: string;
+      readonly error?: string;
+      readonly sentAtMs?: number;
+    },
+  ): Promise<void> {
+    this.db
+      .prepare(
+        `UPDATE outbox_actions
+         SET status = ?,
+             updated_at_ms = ?,
+             external_message_id = COALESCE(?, external_message_id),
+             error = COALESCE(?, error),
+             sent_at_ms = COALESCE(?, sent_at_ms)
+         WHERE action_id = ?`,
+      )
+      .run(
+        update.status,
+        update.updatedAtMs,
+        update.externalMessageId ?? null,
+        update.error ?? null,
+        update.sentAtMs ?? null,
+        actionId,
+      );
+  }
+
+  async getAction(actionId: string): Promise<OutboxActionRecord | null> {
+    const row = this.db
+      .prepare("SELECT * FROM outbox_actions WHERE action_id = ?")
+      .get(actionId) as unknown as OutboxActionRow | undefined;
+    return row ? this.toOutboxAction(row) : null;
+  }
+
+  async countProactiveSentSince(scope: Scope, sinceMs: number): Promise<number> {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM outbox_actions
+         WHERE workspace_id = ? AND channel = ? AND chat_id = ?
+           AND proactive = 1 AND status = 'sent' AND sent_at_ms >= ?`,
+      )
+      .get(scope.workspaceId, scope.channel, scope.chatId, sinceMs) as
+      | { cnt: number }
+      | undefined;
+    return row?.cnt ?? 0;
+  }
+
+  async getLastSentActionInScope(
+    scope: Scope,
+  ): Promise<OutboxActionRecord | null> {
+    const row =
+      scope.threadId !== undefined
+        ? (this.db
+            .prepare(
+              `SELECT * FROM outbox_actions
+               WHERE workspace_id = ? AND channel = ? AND chat_id = ? AND thread_id = ?
+                 AND status = 'sent'
+               ORDER BY sent_at_ms DESC, action_id DESC
+               LIMIT 1`,
+            )
+            .get(
+              scope.workspaceId,
+              scope.channel,
+              scope.chatId,
+              scope.threadId,
+            ) as unknown as OutboxActionRow | undefined)
+        : (this.db
+            .prepare(
+              `SELECT * FROM outbox_actions
+               WHERE workspace_id = ? AND channel = ? AND chat_id = ? AND thread_id IS NULL
+                 AND status = 'sent'
+               ORDER BY sent_at_ms DESC, action_id DESC
+               LIMIT 1`,
+            )
+            .get(scope.workspaceId, scope.channel, scope.chatId) as unknown as
+            | OutboxActionRow
+            | undefined);
+
+    return row ? this.toOutboxAction(row) : null;
+  }
+
+  async listRecentSentActions(
+    scope: Scope,
+    limit = 5,
+  ): Promise<OutboxActionRecord[]> {
+    const rows =
+      scope.threadId !== undefined
+        ? (this.db
+            .prepare(
+              `SELECT * FROM outbox_actions
+               WHERE workspace_id = ? AND channel = ? AND chat_id = ? AND thread_id = ?
+                 AND status = 'sent'
+               ORDER BY sent_at_ms DESC, action_id DESC
+               LIMIT ?`,
+            )
+            .all(
+              scope.workspaceId,
+              scope.channel,
+              scope.chatId,
+              scope.threadId,
+              limit,
+            ) as unknown as OutboxActionRow[])
+        : (this.db
+            .prepare(
+              `SELECT * FROM outbox_actions
+               WHERE workspace_id = ? AND channel = ? AND chat_id = ? AND thread_id IS NULL
+                 AND status = 'sent'
+               ORDER BY sent_at_ms DESC, action_id DESC
+               LIMIT ?`,
+            )
+            .all(
+              scope.workspaceId,
+              scope.channel,
+              scope.chatId,
+              limit,
+            ) as unknown as OutboxActionRow[]);
+
+    return rows.map((row) => this.toOutboxAction(row));
+  }
+
+  async recordTokenUsage(input: {
+    readonly scope: Scope;
+    readonly model: string;
+    readonly inputTokens: number;
+    readonly outputTokens: number;
+    readonly recordedAtMs: number;
+  }): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO token_usage (
+          workspace_id, channel, chat_id, model,
+          input_tokens, output_tokens, total_tokens, recorded_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.scope.workspaceId,
+        input.scope.channel,
+        input.scope.chatId,
+        input.model,
+        input.inputTokens,
+        input.outputTokens,
+        input.inputTokens + input.outputTokens,
+        input.recordedAtMs,
+      );
+  }
+
+  async getChatTokensUsedSince(scope: Scope, sinceMs: number): Promise<number> {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(total_tokens), 0) AS total FROM token_usage
+         WHERE workspace_id = ? AND channel = ? AND chat_id = ? AND recorded_at_ms >= ?`,
+      )
+      .get(scope.workspaceId, scope.channel, scope.chatId, sinceMs) as
+      | { total: number }
+      | undefined;
+    return row?.total ?? 0;
+  }
+
   async countEvents(): Promise<number> {
     const row = this.db
       .prepare("SELECT COUNT(*) AS cnt FROM events")
@@ -552,6 +820,45 @@ export class SqliteEventStore
       runAtMs: row.run_at_ms,
       status: row.status as ScheduledTaskStatus,
       ...(row.payload_json !== null ? { payloadJson: row.payload_json } : {}),
+    };
+  }
+
+  private toOutboxAction(row: OutboxActionRow): OutboxActionRecord {
+    const scope: Scope =
+      row.thread_id !== null
+        ? {
+            workspaceId: row.workspace_id,
+            channel: row.channel as ChannelKind,
+            chatId: row.chat_id,
+            threadId: row.thread_id,
+          }
+        : {
+            workspaceId: row.workspace_id,
+            channel: row.channel as ChannelKind,
+            chatId: row.chat_id,
+          };
+
+    return {
+      actionId: row.action_id,
+      idempotencyKey: row.idempotency_key,
+      scope,
+      actionType: row.action_type as ActionType,
+      level: row.level as ActionLevel,
+      deliveryStyle: row.delivery_style as DeliveryStyle,
+      target: row.target,
+      content: row.content,
+      ...(row.reply_to_message_id !== null
+        ? { replyToMessageId: row.reply_to_message_id }
+        : {}),
+      proactive: row.proactive === 1,
+      status: row.status as OutboxActionStatus,
+      ...(row.external_message_id !== null
+        ? { externalMessageId: row.external_message_id }
+        : {}),
+      ...(row.error !== null ? { error: row.error } : {}),
+      createdAtMs: row.created_at_ms,
+      updatedAtMs: row.updated_at_ms,
+      ...(row.sent_at_ms !== null ? { sentAtMs: row.sent_at_ms } : {}),
     };
   }
 }

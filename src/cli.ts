@@ -1,10 +1,17 @@
 import path from "node:path";
-import { EventIngestor } from "./core/index.js";
+import {
+  EventIngestor,
+  PolicyConfigSchema,
+  ZiluPipeline,
+  type PolicyConfig,
+} from "./core/index.js";
 import { FeishuAdapter } from "./adapters/feishu/index.js";
 import {
+  loadPolicyFromFile,
   loadRuntimeConfig,
   redactConfigForLog,
 } from "./support/config/index.js";
+import { OpenAICompatibleModelClient } from "./support/llm/index.js";
 import {
   acquireInstanceLock,
   SqliteEventStore,
@@ -16,31 +23,18 @@ async function main(): Promise<void> {
   const dbPath = path.join(config.dataDir, "zilu.db");
   const store = new SqliteEventStore({ dbPath });
 
-  const ingestor = new EventIngestor({
-    store,
-    onAcceptedEvent: async (event) => {
-      // M1 logs metadata only (never message body by default per architecture §9).
-      console.info(
-        JSON.stringify({
-          event: "event.accepted",
-          eventId: event.eventId,
-          kind: event.kind,
-          chatId: event.scope.chatId,
-          threadId: event.scope.threadId ?? null,
-          mentionsBot: event.mentionsBot ?? false,
-        }),
-      );
-    },
-    onError: (err, event) => {
-      console.error(
-        JSON.stringify({
-          event: "event.handler_error",
-          eventId: event.eventId,
-          error: err instanceof Error ? err.message : String(err),
-        }),
-      );
-    },
-  });
+  let currentPolicy: PolicyConfig = PolicyConfigSchema.parse({});
+  if (config.policyPath) {
+    const loaded = loadPolicyFromFile(config.policyPath);
+    currentPolicy = loaded.config;
+    console.info(
+      JSON.stringify({
+        event: "policy.loaded",
+        sourcePath: loaded.sourcePath,
+        sha256: loaded.sha256,
+      }),
+    );
+  }
 
   const adapter = new FeishuAdapter({
     domain: config.feishu.domain,
@@ -53,14 +47,110 @@ async function main(): Promise<void> {
     },
   });
 
+  let schedulerTimer: ReturnType<typeof setInterval> | null = null;
+  let flushFn: () => Promise<void>;
+  let handleEventFn: Parameters<FeishuAdapter["start"]>[0];
+
+  if (config.llm) {
+    const modelClient = new OpenAICompatibleModelClient(config.llm);
+    const pipeline = new ZiluPipeline({
+      channel: adapter,
+      eventStore: store,
+      windowStore: store,
+      outboxStore: store,
+      modelClient,
+      getPolicy: () => currentPolicy,
+      onTrace: (trace) => {
+        console.info(
+          JSON.stringify({
+            event: "pipeline.evaluated",
+            windowKey: trace.windowKey,
+            triageOutcome: trace.triage.outcome,
+            triageStage: trace.triage.stage,
+            decision: trace.deliberation?.output.decision ?? null,
+            actions: trace.actionResults.map((r) => ({
+              verdict: r.verdict.outcome,
+              rule: r.verdict.matchedRule,
+              status: r.execution?.status ?? null,
+            })),
+          }),
+        );
+      },
+      onError: (err, context) => {
+        console.error(
+          JSON.stringify({
+            event: "pipeline.error",
+            context,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      },
+    });
+
+    handleEventFn = async (unifiedEvent) => {
+      const res = await pipeline.handleEvent(unifiedEvent);
+      return res.ack;
+    };
+    flushFn = () => pipeline.ingestor.flushPending();
+
+    let ticking = false;
+    schedulerTimer = setInterval(() => {
+      if (ticking) return;
+      ticking = true;
+      void pipeline
+        .processDueTasks()
+        .catch((err: unknown) => {
+          console.error(
+            JSON.stringify({
+              event: "scheduler.error",
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        })
+        .finally(() => {
+          ticking = false;
+        });
+    }, 1_000);
+  } else {
+    console.warn(
+      JSON.stringify({
+        event: "zilu.ingest_only_mode",
+        reason: "ZILU_LLM_* not configured; persisting events only.",
+      }),
+    );
+    const ingestor = new EventIngestor({
+      store,
+      onAcceptedEvent: async (event) => {
+        console.info(
+          JSON.stringify({
+            event: "event.accepted",
+            eventId: event.eventId,
+            kind: event.kind,
+            chatId: event.scope.chatId,
+            threadId: event.scope.threadId ?? null,
+          }),
+        );
+      },
+    });
+    handleEventFn = async (unifiedEvent) => {
+      const res = await ingestor.handleEvent(unifiedEvent);
+      return res.ack;
+    };
+    flushFn = () => ingestor.flushPending();
+  }
+
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.info(JSON.stringify({ event: "zilu.stopping", signal }));
+    if (schedulerTimer) {
+      clearInterval(schedulerTimer);
+      schedulerTimer = null;
+    }
     try {
       await adapter.stop();
-      await ingestor.flushPending();
+      await flushFn();
     } finally {
       store.close();
       lock.release();
@@ -82,10 +172,7 @@ async function main(): Promise<void> {
     }),
   );
 
-  await adapter.start(async (unifiedEvent) => {
-    const res = await ingestor.handleEvent(unifiedEvent);
-    return res.ack;
-  });
+  await adapter.start(handleEventFn);
 
   console.info(
     JSON.stringify({

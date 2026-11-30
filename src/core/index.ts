@@ -8,3 +8,7 @@ export * from "./ports/storage.js";
 export * from "./ingest/event-ingestor.js";
 export * from "./window/window-aggregator.js";
 export * from "./triage/triage-engine.js";
+export * from "./decision/deliberation-engine.js";
+export * from "./policy/policy-gate.js";
+export * from "./actions/action-executor.js";
+export * from "./pipeline/zilu-pipeline.js";
