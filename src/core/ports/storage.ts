@@ -112,6 +112,36 @@ export interface WindowAndSchedulerStore {
   cancelTaskByDedupeKey(dedupeKey: string): Promise<void>;
 }
 
+export interface DecisionTraceRecord {
+  readonly traceId: string;
+  readonly windowKey: string;
+  readonly scope: Scope;
+  readonly snapshotAtMs: number;
+  readonly policySha256?: string;
+  readonly eventIds: readonly string[];
+  readonly triageOutcome: "escalate" | "observe" | "ignore";
+  readonly triageStage: string;
+  readonly triageReason: string;
+  readonly triageModel?: string;
+  readonly decisionOutcome: "act" | "observe" | "ignore";
+  readonly decisionSummary?: string;
+  readonly decisionModel?: string;
+  readonly decisionFallback: boolean;
+  readonly triagePayloadJson: string;
+  readonly deliberationPayloadJson?: string;
+  readonly gateVerdictsJson: string;
+  readonly executionResultsJson: string;
+  readonly recordedAtMs: number;
+}
+
+export interface DecisionTraceStore {
+  recordTrace(trace: DecisionTraceRecord): Promise<void>;
+  listTraces(options?: {
+    readonly scope?: Scope;
+    readonly limit?: number;
+  }): Promise<DecisionTraceRecord[]>;
+}
+
 export interface ActionOutboxStore {
   createAction(record: OutboxActionRecord): Promise<void>;
   updateActionStatus(

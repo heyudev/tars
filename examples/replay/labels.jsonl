@@ -1,0 +1,3 @@
+{"messageId":"msg_001","chatId":"oc_example_project_group","threadId":"thread_001","expectedDecision":"ignore","note":"Casual lunch chat should stay silent"}
+{"messageId":"msg_003","chatId":"oc_example_project_group","threadId":"thread_002","expectedDecision":"act","expectedActionType":"reply_in_thread","note":"Missing owner on release task should prompt owner clarification"}
+{"messageId":"msg_004","chatId":"oc_example_project_group","threadId":"thread_003","expectedDecision":"act","expectedActionType":"reply_in_thread","note":"Direct question covered by static Release Runbook"}

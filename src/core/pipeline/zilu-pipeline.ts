@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import {
   ActionExecutor,
   type ExecuteActionResult,
@@ -15,6 +16,8 @@ import { SystemClock } from "../ports/clock.js";
 import type { ModelClient } from "../ports/llm.js";
 import type {
   ActionOutboxStore,
+  DecisionTraceRecord,
+  DecisionTraceStore,
   ScopedEventStore,
   WindowAndSchedulerStore,
 } from "../ports/storage.js";
@@ -30,8 +33,13 @@ import {
 } from "../window/window-aggregator.js";
 
 export interface PipelineEvaluationTrace {
+  readonly traceId: string;
   readonly windowKey: string;
+  readonly scope: UnifiedEvent["scope"];
   readonly snapshotAtMs: number;
+  readonly eventIds: readonly string[];
+  readonly messageIds: readonly string[];
+  readonly effectiveDecision: "act" | "observe" | "ignore";
   readonly triage: TriageResult;
   readonly deliberation?: DeliberationResult;
   readonly actionResults: ReadonlyArray<{
@@ -45,11 +53,15 @@ export interface ZiluPipelineOptions {
   readonly eventStore: ScopedEventStore;
   readonly windowStore: WindowAndSchedulerStore;
   readonly outboxStore: ActionOutboxStore;
+  readonly traceStore?: DecisionTraceStore;
   readonly modelClient: ModelClient;
   readonly getPolicy: () => PolicyConfig;
+  readonly getPolicySha256?: () => string | undefined;
   readonly clock?: Clock;
   /** Reaction emoji added immediately when explicitly @-mentioned or DM'd (default "OnIt"). */
   readonly summonAckEmoji?: string;
+  readonly traceIdFactory?: () => string;
+  readonly actionIdFactory?: () => string;
   readonly onTrace?: (trace: PipelineEvaluationTrace) => void;
   readonly onError?: (err: unknown, context: string) => void;
 }
@@ -65,9 +77,12 @@ export class ZiluPipeline {
   private readonly eventStore: ScopedEventStore;
   private readonly windowStore: WindowAndSchedulerStore;
   private readonly outboxStore: ActionOutboxStore;
+  private readonly traceStore: DecisionTraceStore | undefined;
   private readonly getPolicy: () => PolicyConfig;
+  private readonly getPolicySha256: (() => string | undefined) | undefined;
   private readonly clock: Clock;
   private readonly summonAckEmoji: string;
+  private readonly traceIdFactory: () => string;
   private readonly onTrace: ((trace: PipelineEvaluationTrace) => void) | undefined;
   private readonly onError: ((err: unknown, context: string) => void) | undefined;
 
@@ -83,9 +98,12 @@ export class ZiluPipeline {
     this.eventStore = options.eventStore;
     this.windowStore = options.windowStore;
     this.outboxStore = options.outboxStore;
+    this.traceStore = options.traceStore;
     this.getPolicy = options.getPolicy;
+    this.getPolicySha256 = options.getPolicySha256;
     this.clock = options.clock ?? new SystemClock();
     this.summonAckEmoji = options.summonAckEmoji ?? "OnIt";
+    this.traceIdFactory = options.traceIdFactory ?? (() => crypto.randomUUID());
     this.onTrace = options.onTrace;
     this.onError = options.onError;
 
@@ -111,6 +129,9 @@ export class ZiluPipeline {
       outboxStore: this.outboxStore,
       modelClient: options.modelClient,
       clock: this.clock,
+      ...(options.actionIdFactory !== undefined
+        ? { idFactory: options.actionIdFactory }
+        : {}),
     });
 
     this.ingestor = new EventIngestor({
@@ -213,12 +234,21 @@ export class ZiluPipeline {
     }
 
     if (triageResult.outcome !== "escalate") {
-      return {
+      const trace: PipelineEvaluationTrace = {
+        traceId: this.traceIdFactory(),
         windowKey,
+        scope: snapshot.scope,
         snapshotAtMs: snapshot.snapshotAtMs,
+        eventIds: snapshot.newEvents.map((e) => e.eventId),
+        messageIds: snapshot.newEvents
+          .map((e) => e.messageId)
+          .filter((id): id is string => typeof id === "string"),
+        effectiveDecision: triageResult.outcome,
         triage: triageResult,
         actionResults: [],
       };
+      await this.persistTrace(trace);
+      return trace;
     }
 
     const recentSent = await this.outboxStore.listRecentSentActions(
@@ -303,12 +333,60 @@ export class ZiluPipeline {
       });
     }
 
-    return {
+    const trace: PipelineEvaluationTrace = {
+      traceId: this.traceIdFactory(),
       windowKey,
+      scope: snapshot.scope,
       snapshotAtMs: snapshot.snapshotAtMs,
+      eventIds: snapshot.newEvents.map((e) => e.eventId),
+      messageIds: snapshot.newEvents
+        .map((e) => e.messageId)
+        .filter((id): id is string => typeof id === "string"),
+      effectiveDecision: deliberationResult.output.decision,
       triage: triageResult,
       deliberation: deliberationResult,
       actionResults,
     };
+    await this.persistTrace(trace);
+    return trace;
+  }
+
+  private async persistTrace(trace: PipelineEvaluationTrace): Promise<void> {
+    if (!this.traceStore) return;
+    const policySha256 = this.getPolicySha256?.();
+    const record: DecisionTraceRecord = {
+      traceId: trace.traceId,
+      windowKey: trace.windowKey,
+      scope: trace.scope,
+      snapshotAtMs: trace.snapshotAtMs,
+      ...(policySha256 !== undefined ? { policySha256 } : {}),
+      eventIds: trace.eventIds,
+      triageOutcome: trace.triage.outcome,
+      triageStage: trace.triage.stage,
+      triageReason: trace.triage.reason,
+      ...(trace.triage.model !== undefined
+        ? { triageModel: trace.triage.model }
+        : {}),
+      decisionOutcome: trace.effectiveDecision,
+      ...(trace.deliberation?.output.summary !== undefined
+        ? { decisionSummary: trace.deliberation.output.summary }
+        : {}),
+      ...(trace.deliberation?.model !== undefined
+        ? { decisionModel: trace.deliberation.model }
+        : {}),
+      decisionFallback: trace.deliberation?.fallbackUsed ?? false,
+      triagePayloadJson: JSON.stringify(trace.triage),
+      ...(trace.deliberation !== undefined
+        ? { deliberationPayloadJson: JSON.stringify(trace.deliberation) }
+        : {}),
+      gateVerdictsJson: JSON.stringify(
+        trace.actionResults.map((r) => r.verdict),
+      ),
+      executionResultsJson: JSON.stringify(
+        trace.actionResults.map((r) => r.execution ?? null),
+      ),
+      recordedAtMs: this.clock.nowMs(),
+    };
+    await this.traceStore.recordTrace(record);
   }
 }

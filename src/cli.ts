@@ -24,9 +24,11 @@ async function main(): Promise<void> {
   const store = new SqliteEventStore({ dbPath });
 
   let currentPolicy: PolicyConfig = PolicyConfigSchema.parse({});
+  let currentPolicySha256: string | undefined;
   if (config.policyPath) {
     const loaded = loadPolicyFromFile(config.policyPath);
     currentPolicy = loaded.config;
+    currentPolicySha256 = loaded.sha256;
     console.info(
       JSON.stringify({
         event: "policy.loaded",
@@ -58,8 +60,10 @@ async function main(): Promise<void> {
       eventStore: store,
       windowStore: store,
       outboxStore: store,
+      traceStore: store,
       modelClient,
       getPolicy: () => currentPolicy,
+      getPolicySha256: () => currentPolicySha256,
       onTrace: (trace) => {
         console.info(
           JSON.stringify({

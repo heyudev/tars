@@ -1,0 +1,78 @@
+[
+  {
+    "tier": "triage",
+    "model": "recorded-triage-v1",
+    "payload": {
+      "outcome": "ignore",
+      "reason": "Casual lunch chat",
+      "detectedSignals": [],
+      "confidence": 0.96
+    }
+  },
+  {
+    "tier": "triage",
+    "model": "recorded-triage-v1",
+    "payload": {
+      "outcome": "escalate",
+      "reason": "Release verification task lacks an owner",
+      "detectedSignals": ["missing_owner", "release_task"],
+      "confidence": 0.92
+    }
+  },
+  {
+    "tier": "decision",
+    "model": "recorded-decision-v1",
+    "payload": {
+      "decision": "act",
+      "summary": "Ask to assign an owner for release rollback verification",
+      "assessment": {
+        "value": "Prevents unowned release checklist item",
+        "responsibility": "Within project_followup profile",
+        "contextSufficiency": "Sufficient from thread and static members",
+        "timing": "Discussion paused",
+        "risk": "Low"
+      },
+      "evidence": ["msg_003"],
+      "actions": [
+        {
+          "type": "reply_in_thread",
+          "level": "L1",
+          "target": "thread_002",
+          "deliveryStyle": "short_reply",
+          "content": "灰度回滚步骤目前还没明确验证负责人，建议确认由 Alice 或 Bob 哪位来认领？"
+        }
+      ],
+      "revisitAfterSec": null
+    }
+  },
+  {
+    "tier": "decision",
+    "model": "recorded-decision-v1",
+    "payload": {
+      "decision": "act",
+      "summary": "Answer canary duration from Release Runbook",
+      "assessment": {
+        "value": "Direct answer backed by Release Runbook",
+        "responsibility": "Within tech_support profile",
+        "contextSufficiency": "Sufficient from static Release Runbook doc",
+        "timing": "Immediate @-mention",
+        "risk": "Low"
+      },
+      "evidence": ["msg_004"],
+      "actions": [
+        {
+          "type": "reply_in_thread",
+          "level": "L1",
+          "target": "thread_003",
+          "deliveryStyle": "streaming_card",
+          "content": "按 Release Runbook 约定，先放 10% 金丝雀流量观察 15 分钟后再全量发布；异常时直接通过 CI 工作流回滚。"
+        }
+      ],
+      "revisitAfterSec": null
+    },
+    "streamChunks": [
+      "按 Release Runbook 约定，先放 10% 金丝雀流量观察 15 分钟后再全量发布；",
+      "异常时直接通过 CI 工作流回滚。"
+    ]
+  }
+]

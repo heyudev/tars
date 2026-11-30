@@ -2,8 +2,25 @@
 
 **An open-source autonomous teammate for team chat — it knows when to speak, when to act, and when to stay quiet.**
 
-> [!WARNING]
-> Zilu is in the **design phase**. There is no runnable code yet. Interfaces, configuration, and storage formats will change.
+> [!NOTE]
+> Zilu is in **early active development (P0 baseline complete: M0–M4)**. Interfaces, policy schemas, and storage migrations may still change before v0.1.0.
+
+## Quick start (offline replay benchmark)
+
+Try the synthetic replay benchmark locally without any API keys:
+
+```bash
+pnpm install
+pnpm run check
+pnpm run replay -- run \
+  --events examples/replay/events.jsonl \
+  --policy config/policy.example.json \
+  --mode recorded \
+  --recorded examples/replay/recorded-responses.json \
+  --labels examples/replay/labels.jsonl
+```
+
+To run against a Feishu / Lark self-built app, copy `.env.example` to `.env`, configure `config/policy.example.json`, and run `pnpm run build && pnpm start`.
 
 ## What Zilu is
 

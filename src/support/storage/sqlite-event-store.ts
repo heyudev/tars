@@ -8,6 +8,8 @@ import type {
   Actor,
   ChannelKind,
   Clock,
+  DecisionTraceRecord,
+  DecisionTraceStore,
   DeliveryStyle,
   DiscussionWindow,
   OutboxActionRecord,
@@ -92,6 +94,31 @@ interface OutboxActionRow {
   created_at_ms: number;
   updated_at_ms: number;
   sent_at_ms: number | null;
+}
+
+interface DecisionTraceRow {
+  trace_id: string;
+  window_key: string;
+  workspace_id: string;
+  channel: string;
+  chat_id: string;
+  thread_id: string | null;
+  snapshot_at_ms: number;
+  policy_sha256: string | null;
+  event_ids_json: string;
+  triage_outcome: string;
+  triage_stage: string;
+  triage_reason: string;
+  triage_model: string | null;
+  decision_outcome: string;
+  decision_summary: string | null;
+  decision_model: string | null;
+  decision_fallback: number;
+  triage_payload_json: string;
+  deliberation_payload_json: string | null;
+  gate_verdicts_json: string;
+  execution_results_json: string;
+  recorded_at_ms: number;
 }
 
 const MIGRATION_001_SQL = `
@@ -203,10 +230,41 @@ CREATE INDEX IF NOT EXISTS idx_token_usage_chat_time
   ON token_usage (workspace_id, channel, chat_id, recorded_at_ms);
 `;
 
+const MIGRATION_004_SQL = `
+CREATE TABLE IF NOT EXISTS decision_traces (
+  trace_id TEXT PRIMARY KEY,
+  window_key TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  thread_id TEXT,
+  snapshot_at_ms INTEGER NOT NULL,
+  policy_sha256 TEXT,
+  event_ids_json TEXT NOT NULL,
+  triage_outcome TEXT NOT NULL,
+  triage_stage TEXT NOT NULL,
+  triage_reason TEXT NOT NULL,
+  triage_model TEXT,
+  decision_outcome TEXT NOT NULL,
+  decision_summary TEXT,
+  decision_model TEXT,
+  decision_fallback INTEGER NOT NULL DEFAULT 0,
+  triage_payload_json TEXT NOT NULL,
+  deliberation_payload_json TEXT,
+  gate_verdicts_json TEXT NOT NULL,
+  execution_results_json TEXT NOT NULL,
+  recorded_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_decision_traces_scope_time
+  ON decision_traces (workspace_id, channel, chat_id, snapshot_at_ms);
+`;
+
 const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 1, sql: MIGRATION_001_SQL },
   { version: 2, sql: MIGRATION_002_SQL },
   { version: 3, sql: MIGRATION_003_SQL },
+  { version: 4, sql: MIGRATION_004_SQL },
 ];
 
 export interface SqliteEventStoreOptions {
@@ -218,7 +276,11 @@ export interface SqliteEventStoreOptions {
 }
 
 export class SqliteEventStore
-  implements ScopedEventStore, WindowAndSchedulerStore, ActionOutboxStore
+  implements
+    ScopedEventStore,
+    WindowAndSchedulerStore,
+    ActionOutboxStore,
+    DecisionTraceStore
 {
   private readonly db: DatabaseSync;
   private readonly clock: Clock;
@@ -710,6 +772,100 @@ export class SqliteEventStore
     return row?.total ?? 0;
   }
 
+  async recordTrace(trace: DecisionTraceRecord): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO decision_traces (
+          trace_id, window_key, workspace_id, channel, chat_id, thread_id,
+          snapshot_at_ms, policy_sha256, event_ids_json,
+          triage_outcome, triage_stage, triage_reason, triage_model,
+          decision_outcome, decision_summary, decision_model, decision_fallback,
+          triage_payload_json, deliberation_payload_json,
+          gate_verdicts_json, execution_results_json, recorded_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        trace.traceId,
+        trace.windowKey,
+        trace.scope.workspaceId,
+        trace.scope.channel,
+        trace.scope.chatId,
+        trace.scope.threadId ?? null,
+        trace.snapshotAtMs,
+        trace.policySha256 ?? null,
+        JSON.stringify(trace.eventIds),
+        trace.triageOutcome,
+        trace.triageStage,
+        trace.triageReason,
+        trace.triageModel ?? null,
+        trace.decisionOutcome,
+        trace.decisionSummary ?? null,
+        trace.decisionModel ?? null,
+        trace.decisionFallback ? 1 : 0,
+        trace.triagePayloadJson,
+        trace.deliberationPayloadJson ?? null,
+        trace.gateVerdictsJson,
+        trace.executionResultsJson,
+        trace.recordedAtMs,
+      );
+  }
+
+  async listTraces(options?: {
+    readonly scope?: Scope;
+    readonly limit?: number;
+  }): Promise<DecisionTraceRecord[]> {
+    const limit = options?.limit ?? 500;
+    const scope = options?.scope;
+    const rows = scope
+      ? (this.db
+          .prepare(
+            `SELECT * FROM decision_traces
+             WHERE workspace_id = ? AND channel = ? AND chat_id = ?
+             ORDER BY snapshot_at_ms ASC, trace_id ASC
+             LIMIT ?`,
+          )
+          .all(
+            scope.workspaceId,
+            scope.channel,
+            scope.chatId,
+            limit,
+          ) as unknown as DecisionTraceRow[])
+      : (this.db
+          .prepare(
+            `SELECT * FROM decision_traces
+             ORDER BY snapshot_at_ms ASC, trace_id ASC
+             LIMIT ?`,
+          )
+          .all(limit) as unknown as DecisionTraceRow[]);
+
+    return rows.map((row) => this.toDecisionTrace(row));
+  }
+
+  async listAllEvents(options?: {
+    readonly chatId?: string;
+    readonly limit?: number;
+  }): Promise<UnifiedEvent[]> {
+    const limit = options?.limit ?? 10_000;
+    const rows = options?.chatId
+      ? (this.db
+          .prepare(
+            `SELECT * FROM events
+             WHERE chat_id = ?
+             ORDER BY occurred_at_ms ASC, event_id ASC
+             LIMIT ?`,
+          )
+          .all(options.chatId, limit) as unknown as EventRow[])
+      : (this.db
+          .prepare(
+            `SELECT * FROM events
+             ORDER BY occurred_at_ms ASC, event_id ASC
+             LIMIT ?`,
+          )
+          .all(limit) as unknown as EventRow[]);
+
+    return rows.map((row) => this.toUnifiedEvent(row));
+  }
+
   async countEvents(): Promise<number> {
     const row = this.db
       .prepare("SELECT COUNT(*) AS cnt FROM events")
@@ -859,6 +1015,53 @@ export class SqliteEventStore
       createdAtMs: row.created_at_ms,
       updatedAtMs: row.updated_at_ms,
       ...(row.sent_at_ms !== null ? { sentAtMs: row.sent_at_ms } : {}),
+    };
+  }
+
+  private toDecisionTrace(row: DecisionTraceRow): DecisionTraceRecord {
+    const scope: Scope =
+      row.thread_id !== null
+        ? {
+            workspaceId: row.workspace_id,
+            channel: row.channel as ChannelKind,
+            chatId: row.chat_id,
+            threadId: row.thread_id,
+          }
+        : {
+            workspaceId: row.workspace_id,
+            channel: row.channel as ChannelKind,
+            chatId: row.chat_id,
+          };
+
+    return {
+      traceId: row.trace_id,
+      windowKey: row.window_key,
+      scope,
+      snapshotAtMs: row.snapshot_at_ms,
+      ...(row.policy_sha256 !== null
+        ? { policySha256: row.policy_sha256 }
+        : {}),
+      eventIds: JSON.parse(row.event_ids_json) as string[],
+      triageOutcome: row.triage_outcome as DecisionTraceRecord["triageOutcome"],
+      triageStage: row.triage_stage,
+      triageReason: row.triage_reason,
+      ...(row.triage_model !== null ? { triageModel: row.triage_model } : {}),
+      decisionOutcome:
+        row.decision_outcome as DecisionTraceRecord["decisionOutcome"],
+      ...(row.decision_summary !== null
+        ? { decisionSummary: row.decision_summary }
+        : {}),
+      ...(row.decision_model !== null
+        ? { decisionModel: row.decision_model }
+        : {}),
+      decisionFallback: row.decision_fallback === 1,
+      triagePayloadJson: row.triage_payload_json,
+      ...(row.deliberation_payload_json !== null
+        ? { deliberationPayloadJson: row.deliberation_payload_json }
+        : {}),
+      gateVerdictsJson: row.gate_verdicts_json,
+      executionResultsJson: row.execution_results_json,
+      recordedAtMs: row.recorded_at_ms,
     };
   }
 }
