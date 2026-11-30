@@ -5,10 +5,16 @@ import type {
   Actor,
   ChannelKind,
   Clock,
+  DiscussionWindow,
+  ScheduledTask,
+  ScheduledTaskKind,
+  ScheduledTaskStatus,
   Scope,
   ScopedEventStore,
   UnifiedEvent,
   UnifiedEventKind,
+  WindowAndSchedulerStore,
+  WindowStatus,
 } from "../../core/index.js";
 import { SystemClock } from "../../core/index.js";
 
@@ -32,6 +38,32 @@ interface EventRow {
   emoji_type: string | null;
   card_action_key: string | null;
   raw_payload_json: string | null;
+}
+
+interface WindowRow {
+  window_key: string;
+  workspace_id: string;
+  channel: string;
+  chat_id: string;
+  thread_id: string | null;
+  first_event_at_ms: number;
+  last_event_at_ms: number;
+  next_eval_at_ms: number;
+  last_evaluated_at_ms: number | null;
+  status: string;
+}
+
+interface TaskRow {
+  task_id: string;
+  dedupe_key: string;
+  kind: string;
+  workspace_id: string;
+  channel: string;
+  chat_id: string;
+  thread_id: string | null;
+  run_at_ms: number;
+  status: string;
+  payload_json: string | null;
 }
 
 const MIGRATION_001_SQL = `
@@ -64,6 +96,45 @@ CREATE INDEX IF NOT EXISTS idx_events_chat_time
   ON events (workspace_id, channel, chat_id, occurred_at_ms);
 `;
 
+const MIGRATION_002_SQL = `
+CREATE TABLE IF NOT EXISTS discussion_windows (
+  window_key TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  thread_id TEXT,
+  first_event_at_ms INTEGER NOT NULL,
+  last_event_at_ms INTEGER NOT NULL,
+  next_eval_at_ms INTEGER NOT NULL,
+  last_evaluated_at_ms INTEGER,
+  status TEXT NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_tasks (
+  task_id TEXT PRIMARY KEY,
+  dedupe_key TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  thread_id TEXT,
+  run_at_ms INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  payload_json TEXT,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_due
+  ON scheduled_tasks (status, run_at_ms);
+`;
+
+const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
+  { version: 1, sql: MIGRATION_001_SQL },
+  { version: 2, sql: MIGRATION_002_SQL },
+];
+
 export interface SqliteEventStoreOptions {
   /** File path or ":memory:" for in-memory tests. */
   readonly dbPath: string;
@@ -72,7 +143,9 @@ export interface SqliteEventStoreOptions {
   readonly persistRawPayload?: boolean;
 }
 
-export class SqliteEventStore implements ScopedEventStore {
+export class SqliteEventStore
+  implements ScopedEventStore, WindowAndSchedulerStore
+{
   private readonly db: DatabaseSync;
   private readonly clock: Clock;
   private readonly persistRawPayload: boolean;
@@ -106,18 +179,20 @@ export class SqliteEventStore implements ScopedEventStore {
     const row = this.db
       .prepare("SELECT MAX(version) AS max_version FROM schema_migrations")
       .get() as { max_version: number | null } | undefined;
-    const currentVersion = row?.max_version ?? 0;
+    let currentVersion = row?.max_version ?? 0;
 
-    if (currentVersion < 1) {
+    for (const migration of MIGRATIONS) {
+      if (currentVersion >= migration.version) continue;
       this.db.exec("BEGIN;");
       try {
-        this.db.exec(MIGRATION_001_SQL);
+        this.db.exec(migration.sql);
         this.db
           .prepare(
             "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?, ?)",
           )
-          .run(1, this.clock.nowMs());
+          .run(migration.version, this.clock.nowMs());
         this.db.exec("COMMIT;");
+        currentVersion = migration.version;
       } catch (err) {
         this.db.exec("ROLLBACK;");
         throw err;
@@ -225,7 +300,7 @@ export class SqliteEventStore implements ScopedEventStore {
       rows = this.db
         .prepare(
           `SELECT * FROM events
-           WHERE workspace_id = ? AND channel = ? AND chat_id = ?
+           WHERE workspace_id = ? AND channel = ? AND chat_id = ? AND thread_id IS NULL
              AND occurred_at_ms >= ?
            ORDER BY occurred_at_ms ASC, event_id ASC
            LIMIT ?`,
@@ -240,6 +315,131 @@ export class SqliteEventStore implements ScopedEventStore {
     }
 
     return rows.map((row) => this.toUnifiedEvent(row));
+  }
+
+  async getWindow(windowKey: string): Promise<DiscussionWindow | null> {
+    const row = this.db
+      .prepare("SELECT * FROM discussion_windows WHERE window_key = ?")
+      .get(windowKey) as unknown as WindowRow | undefined;
+    if (!row) return null;
+    return this.toDiscussionWindow(row);
+  }
+
+  async saveWindow(window: DiscussionWindow): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO discussion_windows (
+          window_key, workspace_id, channel, chat_id, thread_id,
+          first_event_at_ms, last_event_at_ms, next_eval_at_ms,
+          last_evaluated_at_ms, status, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(window_key) DO UPDATE SET
+          first_event_at_ms = excluded.first_event_at_ms,
+          last_event_at_ms = excluded.last_event_at_ms,
+          next_eval_at_ms = excluded.next_eval_at_ms,
+          last_evaluated_at_ms = excluded.last_evaluated_at_ms,
+          status = excluded.status,
+          updated_at_ms = excluded.updated_at_ms`,
+      )
+      .run(
+        window.windowKey,
+        window.scope.workspaceId,
+        window.scope.channel,
+        window.scope.chatId,
+        window.scope.threadId ?? null,
+        window.firstEventAtMs,
+        window.lastEventAtMs,
+        window.nextEvalAtMs,
+        window.lastEvaluatedAtMs,
+        window.status,
+        this.clock.nowMs(),
+      );
+  }
+
+  async upsertScheduledTask(input: {
+    readonly taskId: string;
+    readonly dedupeKey: string;
+    readonly kind: ScheduledTaskKind;
+    readonly scope: Scope;
+    readonly runAtMs: number;
+    readonly payloadJson?: string;
+  }): Promise<ScheduledTask> {
+    const now = this.clock.nowMs();
+    this.db
+      .prepare(
+        `INSERT INTO scheduled_tasks (
+          task_id, dedupe_key, kind, workspace_id, channel, chat_id, thread_id,
+          run_at_ms, status, payload_json, created_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+        ON CONFLICT(dedupe_key) DO UPDATE SET
+          kind = excluded.kind,
+          run_at_ms = excluded.run_at_ms,
+          status = 'pending',
+          payload_json = excluded.payload_json,
+          updated_at_ms = excluded.updated_at_ms`,
+      )
+      .run(
+        input.taskId,
+        input.dedupeKey,
+        input.kind,
+        input.scope.workspaceId,
+        input.scope.channel,
+        input.scope.chatId,
+        input.scope.threadId ?? null,
+        input.runAtMs,
+        input.payloadJson ?? null,
+        now,
+        now,
+      );
+
+    const row = this.db
+      .prepare("SELECT * FROM scheduled_tasks WHERE dedupe_key = ?")
+      .get(input.dedupeKey) as unknown as TaskRow;
+    return this.toScheduledTask(row);
+  }
+
+  async claimDueTasks(nowMs: number, limit = 20): Promise<ScheduledTask[]> {
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM scheduled_tasks
+           WHERE status = 'pending' AND run_at_ms <= ?
+           ORDER BY run_at_ms ASC, task_id ASC
+           LIMIT ?`,
+        )
+        .all(nowMs, limit) as unknown as TaskRow[];
+
+      const updateStmt = this.db.prepare(
+        "UPDATE scheduled_tasks SET status = 'running', updated_at_ms = ? WHERE task_id = ?",
+      );
+      for (const row of rows) {
+        updateStmt.run(nowMs, row.task_id);
+      }
+      this.db.exec("COMMIT;");
+      return rows.map((row) =>
+        this.toScheduledTask({ ...row, status: "running" }),
+      );
+    } catch (err) {
+      this.db.exec("ROLLBACK;");
+      throw err;
+    }
+  }
+
+  async markTaskDone(taskId: string): Promise<void> {
+    this.db
+      .prepare(
+        "UPDATE scheduled_tasks SET status = 'done', updated_at_ms = ? WHERE task_id = ?",
+      )
+      .run(this.clock.nowMs(), taskId);
+  }
+
+  async cancelTaskByDedupeKey(dedupeKey: string): Promise<void> {
+    this.db
+      .prepare(
+        "UPDATE scheduled_tasks SET status = 'cancelled', updated_at_ms = ? WHERE dedupe_key = ? AND status = 'pending'",
+      )
+      .run(this.clock.nowMs(), dedupeKey);
   }
 
   async countEvents(): Promise<number> {
@@ -300,6 +500,58 @@ export class SqliteEventStore implements ScopedEventStore {
       ...(row.raw_payload_json !== null
         ? { rawPayload: JSON.parse(row.raw_payload_json) as unknown }
         : {}),
+    };
+  }
+
+  private toDiscussionWindow(row: WindowRow): DiscussionWindow {
+    const scope: Scope =
+      row.thread_id !== null
+        ? {
+            workspaceId: row.workspace_id,
+            channel: row.channel as ChannelKind,
+            chatId: row.chat_id,
+            threadId: row.thread_id,
+          }
+        : {
+            workspaceId: row.workspace_id,
+            channel: row.channel as ChannelKind,
+            chatId: row.chat_id,
+          };
+
+    return {
+      windowKey: row.window_key,
+      scope,
+      firstEventAtMs: row.first_event_at_ms,
+      lastEventAtMs: row.last_event_at_ms,
+      nextEvalAtMs: row.next_eval_at_ms,
+      lastEvaluatedAtMs: row.last_evaluated_at_ms,
+      status: row.status as WindowStatus,
+    };
+  }
+
+  private toScheduledTask(row: TaskRow): ScheduledTask {
+    const scope: Scope =
+      row.thread_id !== null
+        ? {
+            workspaceId: row.workspace_id,
+            channel: row.channel as ChannelKind,
+            chatId: row.chat_id,
+            threadId: row.thread_id,
+          }
+        : {
+            workspaceId: row.workspace_id,
+            channel: row.channel as ChannelKind,
+            chatId: row.chat_id,
+          };
+
+    return {
+      taskId: row.task_id,
+      dedupeKey: row.dedupe_key,
+      kind: row.kind as ScheduledTaskKind,
+      scope,
+      runAtMs: row.run_at_ms,
+      status: row.status as ScheduledTaskStatus,
+      ...(row.payload_json !== null ? { payloadJson: row.payload_json } : {}),
     };
   }
 }

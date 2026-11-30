@@ -1,2 +1,1 @@
-// OpenAI-compatible model provider implementation (implemented in M2/M3).
-export {};
+export * from "./openai-compatible-client.js";

@@ -1,0 +1,203 @@
+import { z } from "zod";
+import { ActionTypeSchema, ChatRunModeSchema } from "./decision.js";
+
+export const RoleProfileSchema = z.enum([
+  "project_followup",
+  "tech_support",
+  "general_discussion",
+  "coordination",
+]);
+export type RoleProfile = z.infer<typeof RoleProfileSchema>;
+
+export const QuietHoursSchema = z.object({
+  /** IANA timezone or fixed UTC offset label (currently evaluated in UTC if unsupported). */
+  timezone: z.string().min(1).default("Asia/Shanghai"),
+  /** Inclusive start hour (0-23). */
+  startHour: z.number().int().min(0).max(23),
+  /** Exclusive end hour (0-23). Supports wrap-around across midnight (e.g. 22 -> 8). */
+  endHour: z.number().int().min(0).max(23),
+});
+export type QuietHours = z.infer<typeof QuietHoursSchema>;
+
+export const DebouncePolicySchema = z.object({
+  /** Wait duration after the last message in a thread before evaluating. */
+  silenceWindowMs: z.number().int().min(1_000).default(15_000),
+  /** Upper bound from first unevaluated message to force evaluation during heated chat. */
+  maxWaitMs: z.number().int().min(5_000).default(90_000),
+});
+export type DebouncePolicy = z.infer<typeof DebouncePolicySchema>;
+
+export const RateLimitPolicySchema = z.object({
+  threadCooldownMs: z.number().int().min(0).default(180_000),
+  maxProactivePerChatPerDay: z.number().int().min(0).default(20),
+  dailyTokenBudget: z.number().int().min(0).default(200_000),
+});
+export type RateLimitPolicy = z.infer<typeof RateLimitPolicySchema>;
+
+export const StaticMemberSchema = z.object({
+  id: z.string().min(1).optional(),
+  name: z.string().min(1),
+  role: z.string().min(1),
+  responsibilities: z.string().optional(),
+});
+
+export const StaticDocSchema = z.object({
+  title: z.string().min(1),
+  summary: z.string().min(1),
+  url: z.string().url().optional(),
+});
+
+export const StaticContextSchema = z.object({
+  summary: z.string().optional(),
+  members: z.array(StaticMemberSchema).default([]),
+  docs: z.array(StaticDocSchema).default([]),
+});
+export type StaticContext = z.infer<typeof StaticContextSchema>;
+
+export const PolicyDefaultsSchema = z.object({
+  mode: ChatRunModeSchema.default("dry_run"),
+  quietHours: QuietHoursSchema.nullable().default(null),
+  debounce: DebouncePolicySchema.default({}),
+  rateLimits: RateLimitPolicySchema.default({}),
+  highPriorityKeywords: z.array(z.string().min(1)).default([]),
+  allowedActionTypes: z
+    .array(ActionTypeSchema)
+    .default(["reply_in_thread", "post_in_chat"]),
+  /** L2 actions require human confirmation unless explicitly allowlisted here. */
+  autoExecuteL2Types: z.array(ActionTypeSchema).default([]),
+});
+export type PolicyDefaults = z.infer<typeof PolicyDefaultsSchema>;
+
+export const ChatPolicyOverrideSchema = z.object({
+  name: z.string().min(1).optional(),
+  enabled: z.boolean().default(true),
+  mode: ChatRunModeSchema.optional(),
+  profiles: z
+    .array(RoleProfileSchema)
+    .default(["general_discussion", "project_followup", "tech_support"]),
+  quietHours: QuietHoursSchema.nullable().optional(),
+  debounce: DebouncePolicySchema.partial().optional(),
+  rateLimits: RateLimitPolicySchema.partial().optional(),
+  highPriorityKeywords: z.array(z.string().min(1)).optional(),
+  allowedActionTypes: z.array(ActionTypeSchema).optional(),
+  autoExecuteL2Types: z.array(ActionTypeSchema).optional(),
+  staticContext: StaticContextSchema.optional(),
+});
+export type ChatPolicyOverride = z.infer<typeof ChatPolicyOverrideSchema>;
+
+export const PolicyConfigSchema = z.object({
+  version: z.string().min(1).default("1"),
+  defaults: PolicyDefaultsSchema.default({}),
+  chats: z.record(z.string(), ChatPolicyOverrideSchema).default({}),
+});
+export type PolicyConfig = z.infer<typeof PolicyConfigSchema>;
+
+export interface EffectiveChatPolicy {
+  readonly chatId: string;
+  readonly name?: string;
+  readonly enabled: boolean;
+  readonly mode: PolicyDefaults["mode"];
+  readonly profiles: readonly RoleProfile[];
+  readonly quietHours: QuietHours | null;
+  readonly debounce: DebouncePolicy;
+  readonly rateLimits: RateLimitPolicy;
+  readonly highPriorityKeywords: readonly string[];
+  readonly allowedActionTypes: readonly z.infer<typeof ActionTypeSchema>[];
+  readonly autoExecuteL2Types: readonly z.infer<typeof ActionTypeSchema>[];
+  readonly staticContext?: StaticContext;
+}
+
+/**
+ * Resolves the effective deterministic policy for a given chatId.
+ * Chats not listed in `policy.chats` are disabled by default (allowlist model).
+ */
+export function resolveEffectiveChatPolicy(
+  policy: PolicyConfig,
+  chatId: string,
+): EffectiveChatPolicy {
+  const override = policy.chats[chatId];
+  if (!override) {
+    return {
+      chatId,
+      enabled: false,
+      mode: "off",
+      profiles: [],
+      quietHours: policy.defaults.quietHours,
+      debounce: policy.defaults.debounce,
+      rateLimits: policy.defaults.rateLimits,
+      highPriorityKeywords: policy.defaults.highPriorityKeywords,
+      allowedActionTypes: policy.defaults.allowedActionTypes,
+      autoExecuteL2Types: policy.defaults.autoExecuteL2Types,
+    };
+  }
+
+  const silenceWindowMs =
+    override.debounce?.silenceWindowMs ??
+    policy.defaults.debounce.silenceWindowMs;
+  const maxWaitMs = Math.max(
+    silenceWindowMs,
+    override.debounce?.maxWaitMs ?? policy.defaults.debounce.maxWaitMs,
+  );
+
+  return {
+    chatId,
+    ...(override.name !== undefined ? { name: override.name } : {}),
+    enabled: override.enabled,
+    mode: override.mode ?? policy.defaults.mode,
+    profiles: override.profiles,
+    quietHours:
+      override.quietHours !== undefined
+        ? override.quietHours
+        : policy.defaults.quietHours,
+    debounce: { silenceWindowMs, maxWaitMs },
+    rateLimits: {
+      threadCooldownMs:
+        override.rateLimits?.threadCooldownMs ??
+        policy.defaults.rateLimits.threadCooldownMs,
+      maxProactivePerChatPerDay:
+        override.rateLimits?.maxProactivePerChatPerDay ??
+        policy.defaults.rateLimits.maxProactivePerChatPerDay,
+      dailyTokenBudget:
+        override.rateLimits?.dailyTokenBudget ??
+        policy.defaults.rateLimits.dailyTokenBudget,
+    },
+    highPriorityKeywords:
+      override.highPriorityKeywords ?? policy.defaults.highPriorityKeywords,
+    allowedActionTypes:
+      override.allowedActionTypes ?? policy.defaults.allowedActionTypes,
+    autoExecuteL2Types:
+      override.autoExecuteL2Types ?? policy.defaults.autoExecuteL2Types,
+    ...(override.staticContext !== undefined
+      ? { staticContext: override.staticContext }
+      : {}),
+  };
+}
+
+/**
+ * Evaluates whether `nowMs` falls within configured quiet hours.
+ */
+export function isWithinQuietHours(
+  quietHours: QuietHours | null,
+  nowMs: number,
+): boolean {
+  if (!quietHours) return false;
+  let hour: number;
+  try {
+    const formatted = new Intl.DateTimeFormat("en-US", {
+      timeZone: quietHours.timezone,
+      hour: "numeric",
+      hour12: false,
+    }).format(new Date(nowMs));
+    hour = Number(formatted) % 24;
+  } catch {
+    hour = new Date(nowMs).getUTCHours();
+  }
+
+  const { startHour, endHour } = quietHours;
+  if (startHour === endHour) return false;
+  if (startHour < endHour) {
+    return hour >= startHour && hour < endHour;
+  }
+  // Wraps across midnight, e.g. 22:00 -> 08:00.
+  return hour >= startHour || hour < endHour;
+}

@@ -1,4 +1,4 @@
-import type { ZodType } from "zod";
+import type { ZodType, ZodTypeDef } from "zod";
 
 export interface ModelMessage {
   readonly role: "system" | "user" | "assistant";
@@ -20,7 +20,7 @@ export interface ModelClient {
   decideStructured<T>(input: {
     readonly tier: "triage" | "decision";
     readonly messages: readonly ModelMessage[];
-    readonly schema: ZodType<T>;
+    readonly schema: ZodType<T, ZodTypeDef, unknown>;
     readonly timeoutMs: number;
   }): Promise<StructuredModelResult<T>>;
 

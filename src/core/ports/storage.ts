@@ -1,5 +1,36 @@
 import type { Scope, UnifiedEvent } from "../types/primitives.js";
 
+export type WindowStatus = "open" | "evaluating" | "evaluated";
+
+export interface DiscussionWindow {
+  readonly windowKey: string;
+  readonly scope: Scope;
+  readonly firstEventAtMs: number;
+  readonly lastEventAtMs: number;
+  readonly nextEvalAtMs: number;
+  readonly lastEvaluatedAtMs: number | null;
+  readonly status: WindowStatus;
+}
+
+export type ScheduledTaskKind =
+  | "evaluate_window"
+  | "revisit_window"
+  | "followup_item"
+  | "expire_l2"
+  | "expire_item";
+
+export type ScheduledTaskStatus = "pending" | "running" | "done" | "cancelled";
+
+export interface ScheduledTask {
+  readonly taskId: string;
+  readonly dedupeKey: string;
+  readonly kind: ScheduledTaskKind;
+  readonly scope: Scope;
+  readonly runAtMs: number;
+  readonly status: ScheduledTaskStatus;
+  readonly payloadJson?: string;
+}
+
 export interface ScopedEventStore {
   /**
    * Persists a unified event idempotently by platform eventId.
@@ -12,4 +43,38 @@ export interface ScopedEventStore {
    * Used by pre-send freshness checks to cancel stale proactive drafts.
    */
   getLatestEventTimeMs(scope: Scope): Promise<number | null>;
+
+  /**
+   * Lists persisted events strictly within the provided scope.
+   */
+  listEventsByScope(
+    scope: Scope,
+    options?: { readonly sinceMs?: number; readonly limit?: number },
+  ): Promise<UnifiedEvent[]>;
+}
+
+export interface WindowAndSchedulerStore {
+  getWindow(windowKey: string): Promise<DiscussionWindow | null>;
+  saveWindow(window: DiscussionWindow): Promise<void>;
+
+  /**
+   * Inserts or reschedules a pending task identified by `dedupeKey`.
+   * Re-arms completed/cancelled tasks when a new event arrives for the same key.
+   */
+  upsertScheduledTask(input: {
+    readonly taskId: string;
+    readonly dedupeKey: string;
+    readonly kind: ScheduledTaskKind;
+    readonly scope: Scope;
+    readonly runAtMs: number;
+    readonly payloadJson?: string;
+  }): Promise<ScheduledTask>;
+
+  /**
+   * Atomically claims pending tasks whose `runAtMs <= nowMs`.
+   */
+  claimDueTasks(nowMs: number, limit?: number): Promise<ScheduledTask[]>;
+
+  markTaskDone(taskId: string): Promise<void>;
+  cancelTaskByDedupeKey(dedupeKey: string): Promise<void>;
 }

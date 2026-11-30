@@ -1,0 +1,52 @@
+{
+  "version": "1",
+  "defaults": {
+    "mode": "dry_run",
+    "quietHours": {
+      "timezone": "Asia/Shanghai",
+      "startHour": 22,
+      "endHour": 8
+    },
+    "debounce": {
+      "silenceWindowMs": 15000,
+      "maxWaitMs": 90000
+    },
+    "rateLimits": {
+      "threadCooldownMs": 180000,
+      "maxProactivePerChatPerDay": 20,
+      "dailyTokenBudget": 200000
+    },
+    "highPriorityKeywords": ["P0", "P1", "SEV1", "线上故障", "回滚"],
+    "allowedActionTypes": ["reply_in_thread", "post_in_chat"],
+    "autoExecuteL2Types": []
+  },
+  "chats": {
+    "oc_example_project_group": {
+      "name": "Example Engineering Group",
+      "enabled": true,
+      "mode": "live",
+      "profiles": ["project_followup", "tech_support", "general_discussion"],
+      "staticContext": {
+        "summary": "Core backend release and on-call coordination group.",
+        "members": [
+          {
+            "name": "Alice",
+            "role": "Tech Lead",
+            "responsibilities": "API architecture and production releases"
+          },
+          {
+            "name": "Bob",
+            "role": "SRE",
+            "responsibilities": "Monitoring, alerting, and incident triage"
+          }
+        ],
+        "docs": [
+          {
+            "title": "Release Runbook",
+            "summary": "Canary 10% for 15 minutes before full rollout; rollback via CI workflow."
+          }
+        ]
+      }
+    }
+  }
+}
