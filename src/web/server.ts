@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -10,12 +11,15 @@ import {
   MemoryVisibilitySchema,
   RelationTypeSchema,
   resolveEffectiveChatPolicy,
+  resolveToolPolicyDecision,
   TrustStateSchema,
   type EntityKind,
   type KnowledgePrimaryType,
   type LifecycleState,
   type MemoryVisibility,
   type PolicyConfig,
+  type ToolGateway,
+  type ToolIdentityMode,
   type TrustState,
 } from "../core/index.js";
 import type { SqliteEventStore } from "../support/storage/index.js";
@@ -25,6 +29,7 @@ export interface WebConsoleOptions {
   readonly store: SqliteEventStore;
   readonly getPolicy: () => PolicyConfig;
   readonly getBotName?: () => string | undefined;
+  readonly toolGateway?: ToolGateway;
   readonly host?: string;
   readonly port?: number;
   readonly authToken?: string;
@@ -700,6 +705,130 @@ export async function dispatchWebConsoleRequest(
     return jsonResp(200, {
       traces: [...traces].reverse(),
       outbox,
+    });
+  }
+
+  // GET /api/tools/status
+  if (method === "GET" && pathname === "/api/tools/status") {
+    const policy = options.getPolicy();
+    const confirmations = await store.listConfirmations(50);
+    if (!options.toolGateway) {
+      return jsonResp(200, {
+        enabled: false,
+        status: {
+          available: false,
+          reason: "tool_gateway_not_configured",
+          installedSkills: [],
+        },
+        tools: [],
+        confirmations,
+        policy: {
+          enabled: policy.defaults.tools.enabled,
+          autoFetchFeishuLinks: policy.defaults.tools.autoFetchFeishuLinks,
+          autoExecuteL2Tools: policy.defaults.tools.autoExecuteL2Tools,
+          confirmationTtlMs: policy.defaults.tools.confirmationTtlMs,
+          privilegedUserCount:
+            policy.defaults.tools.privilegedUserOpenIds.length,
+        },
+      });
+    }
+    const status = await options.toolGateway.getStatus();
+    return jsonResp(200, {
+      enabled: true,
+      status,
+      tools: options.toolGateway.listTools(),
+      confirmations,
+      policy: {
+        enabled: policy.defaults.tools.enabled,
+        autoFetchFeishuLinks: policy.defaults.tools.autoFetchFeishuLinks,
+        autoExecuteL2Tools: policy.defaults.tools.autoExecuteL2Tools,
+        confirmationTtlMs: policy.defaults.tools.confirmationTtlMs,
+        privilegedUserCount:
+          policy.defaults.tools.privilegedUserOpenIds.length,
+      },
+    });
+  }
+
+  // POST /api/tools/execute
+  if (method === "POST" && pathname === "/api/tools/execute") {
+    if (!options.toolGateway) {
+      return jsonResp(503, { error: "Tool gateway is not enabled" });
+    }
+    const body = parseJsonBody(req.body);
+    const toolName = String(body.toolName ?? "").trim();
+    if (!toolName) {
+      return jsonResp(400, { error: "toolName is required" });
+    }
+    const tool = options.toolGateway
+      .listTools()
+      .find((t) => t.name === toolName);
+    if (!tool) {
+      return jsonResp(404, { error: `Unknown tool: ${toolName}` });
+    }
+    const requestedIdentity: ToolIdentityMode | undefined =
+      body.identity === "bot" || body.identity === "user"
+        ? body.identity
+        : undefined;
+    const rawArgs =
+      typeof body.args === "object" &&
+      body.args !== null &&
+      !Array.isArray(body.args)
+        ? (body.args as Record<string, unknown>)
+        : {};
+    const policy = options.getPolicy();
+    const decision = resolveToolPolicyDecision({
+      tool,
+      scope: { workspaceId: "web", channel: "feishu", chatId: "web_console" },
+      actorId: "web_admin",
+      isDirectMessage: false,
+      isWebAdmin: true,
+      ...(requestedIdentity !== undefined ? { requestedIdentity } : {}),
+      toolsEnabled: policy.defaults.tools.enabled,
+      privilegedUserOpenIds: policy.defaults.tools.privilegedUserOpenIds,
+      autoExecuteL2Tools: policy.defaults.tools.autoExecuteL2Tools,
+    });
+    if (!decision.allowed) {
+      return jsonResp(403, { error: decision.reason, decision });
+    }
+    if (decision.requireConfirmation && body.confirm !== true) {
+      return jsonResp(200, {
+        requiresConfirmation: true,
+        decision,
+        tool,
+        message:
+          "该工具属于 L2 写操作，需要显式二次确认（confirm: true）后才会执行。",
+      });
+    }
+
+    const result = await options.toolGateway.execute({
+      toolName,
+      args: rawArgs,
+      identity: decision.identity,
+    });
+
+    if (tool.riskLevel === "L2_write") {
+      const nowMs = Date.now();
+      await store.createConfirmation({
+        confirmationId: `tc_web_${crypto.randomUUID().slice(0, 12)}`,
+        workspaceId: "web",
+        chatId: "web_console",
+        requestedByActorId: "web_admin",
+        toolName,
+        args: rawArgs,
+        summary: `Web 控制台确认执行 ${tool.label}`,
+        identity: decision.identity,
+        status: result.ok ? "executed" : "failed",
+        expiresAtMs: nowMs + policy.defaults.tools.confirmationTtlMs,
+        resultJson: JSON.stringify(result),
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+      });
+    }
+
+    return jsonResp(200, {
+      requiresConfirmation: false,
+      decision,
+      result,
     });
   }
 

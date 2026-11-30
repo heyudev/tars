@@ -5,7 +5,7 @@ import {
   TarsPipeline,
   type PolicyConfig,
 } from "./core/index.js";
-import { FeishuAdapter } from "./adapters/feishu/index.js";
+import { FeishuAdapter, LarkCliToolGateway } from "./adapters/feishu/index.js";
 import {
   loadPolicyFromFile,
   loadRuntimeConfig,
@@ -50,6 +50,10 @@ async function main(): Promise<void> {
     },
   });
 
+  const toolGateway = config.larkCli.enabled
+    ? new LarkCliToolGateway({ binary: config.larkCli.binary })
+    : undefined;
+
   let schedulerTimer: ReturnType<typeof setInterval> | null = null;
   let flushFn: () => Promise<void>;
   let handleEventFn: Parameters<FeishuAdapter["start"]>[0];
@@ -63,6 +67,7 @@ async function main(): Promise<void> {
       outboxStore: store,
       traceStore: store,
       memoryStore: store,
+      ...(toolGateway ? { toolGateway, toolConfirmationStore: store } : {}),
       modelClient,
       getPolicy: () => currentPolicy,
       getPolicySha256: () => currentPolicySha256,
@@ -227,6 +232,7 @@ async function main(): Promise<void> {
       store,
       getPolicy: () => currentPolicy,
       getBotName: () => adapter.getBotDisplayName(),
+      ...(toolGateway ? { toolGateway } : {}),
       host: config.web.host,
       port: config.web.port,
       ...(config.web.authToken !== undefined

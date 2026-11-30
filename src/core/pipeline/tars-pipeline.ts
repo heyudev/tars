@@ -22,6 +22,14 @@ import type { Clock } from "../ports/clock.js";
 import { SystemClock } from "../ports/clock.js";
 import type { ModelClient } from "../ports/llm.js";
 import type { MemoryGraphStore } from "../ports/memory.js";
+import {
+  resolveToolPolicyDecision,
+  type PendingToolConfirmation,
+  type ToolConfirmationStore,
+  type ToolExecutionResult,
+  type ToolGateway,
+  type ToolIdentityMode,
+} from "../ports/tools.js";
 import type {
   ActionOutboxStore,
   DecisionTraceRecord,
@@ -64,6 +72,8 @@ export interface TarsPipelineOptions {
   readonly outboxStore: ActionOutboxStore;
   readonly traceStore?: DecisionTraceStore;
   readonly memoryStore?: MemoryGraphStore;
+  readonly toolGateway?: ToolGateway;
+  readonly toolConfirmationStore?: ToolConfirmationStore;
   readonly modelClient: ModelClient;
   readonly getPolicy: () => PolicyConfig;
   readonly getPolicySha256?: () => string | undefined;
@@ -104,6 +114,8 @@ export class TarsPipeline {
   private readonly outboxStore: ActionOutboxStore;
   private readonly traceStore: DecisionTraceStore | undefined;
   private readonly memoryStore: MemoryGraphStore | undefined;
+  private readonly toolGateway: ToolGateway | undefined;
+  private readonly toolConfirmationStore: ToolConfirmationStore | undefined;
   private readonly getPolicy: () => PolicyConfig;
   private readonly getPolicySha256: (() => string | undefined) | undefined;
   private readonly clock: Clock;
@@ -144,6 +156,8 @@ export class TarsPipeline {
     this.outboxStore = options.outboxStore;
     this.traceStore = options.traceStore;
     this.memoryStore = options.memoryStore;
+    this.toolGateway = options.toolGateway;
+    this.toolConfirmationStore = options.toolConfirmationStore;
     this.getPolicy = options.getPolicy;
     this.getPolicySha256 = options.getPolicySha256;
     this.clock = options.clock ?? new SystemClock();
@@ -239,6 +253,15 @@ export class TarsPipeline {
       case "feedback_noisy":
         return {
           toast: { type: "info" as const, content: "收到，后续会更克制。" },
+        };
+      case "tool_confirm":
+        return {
+          toast: { type: "info" as const, content: "已确认，正在执行操作…" },
+          immediateStatusText: "执行中…",
+        };
+      case "tool_cancel":
+        return {
+          toast: { type: "info" as const, content: "已取消该操作。" },
         };
       default:
         return undefined;
@@ -364,7 +387,122 @@ export class TarsPipeline {
     });
   }
 
+  /**
+   * Executes an IM skill/tool under deterministic hybrid identity & L2 confirmation policy.
+   * - L1 read tools run immediately (using `bot` in groups, `user` only for privileged admins in DM/Web).
+   * - L2 write tools send an interactive confirmation card by default (with TTL), unless allowlisted.
+   */
+  async proposeOrExecuteTool(input: {
+    readonly scope: UnifiedEvent["scope"];
+    readonly actorId: string;
+    readonly isDirectMessage: boolean;
+    readonly isWebAdmin?: boolean;
+    readonly toolName: string;
+    readonly args: Readonly<Record<string, unknown>>;
+    readonly summary: string;
+    readonly requestedIdentity?: ToolIdentityMode;
+    readonly replyToMessageId?: string;
+  }): Promise<
+    | { readonly status: "executed"; readonly result: ToolExecutionResult }
+    | {
+        readonly status: "awaiting_confirmation";
+        readonly confirmation: PendingToolConfirmation;
+      }
+    | { readonly status: "rejected"; readonly reason: string }
+  > {
+    if (!this.toolGateway) {
+      return { status: "rejected", reason: "tool_gateway_not_configured" };
+    }
+    const spec = this.toolGateway
+      .listTools()
+      .find((t) => t.name === input.toolName);
+    if (!spec) {
+      return { status: "rejected", reason: `unknown_tool:${input.toolName}` };
+    }
+
+    const chatPolicy = resolveEffectiveChatPolicy(
+      this.getPolicy(),
+      input.scope.chatId,
+    );
+    const decision = resolveToolPolicyDecision({
+      tool: spec,
+      scope: input.scope,
+      actorId: input.actorId,
+      isDirectMessage: input.isDirectMessage,
+      ...(input.isWebAdmin !== undefined
+        ? { isWebAdmin: input.isWebAdmin }
+        : {}),
+      ...(input.requestedIdentity !== undefined
+        ? { requestedIdentity: input.requestedIdentity }
+        : {}),
+      toolsEnabled: chatPolicy.tools.enabled,
+      privilegedUserOpenIds: chatPolicy.tools.privilegedUserOpenIds,
+      autoExecuteL2Tools: chatPolicy.tools.autoExecuteL2Tools,
+    });
+
+    if (!decision.allowed) {
+      return { status: "rejected", reason: decision.reason };
+    }
+
+    if (decision.requireConfirmation && !input.isWebAdmin) {
+      const nowMs = this.clock.nowMs();
+      const confirmationId = `conf_${crypto.randomUUID().slice(0, 12)}`;
+      const expiresAtMs = nowMs + chatPolicy.tools.confirmationTtlMs;
+      let sentMessageId: string | undefined;
+      if (this.channel.sendToolConfirmationCard) {
+        const sent = await this.channel.sendToolConfirmationCard({
+          scope: input.scope,
+          confirmationId,
+          toolName: spec.name,
+          toolLabel: spec.label,
+          identity: decision.identity,
+          summary: input.summary,
+          expiresAtMs,
+          ...(input.replyToMessageId !== undefined
+            ? { replyToMessageId: input.replyToMessageId }
+            : {}),
+        });
+        sentMessageId = sent.messageId || undefined;
+      }
+
+      const record: PendingToolConfirmation = {
+        confirmationId,
+        workspaceId: input.scope.workspaceId,
+        chatId: input.scope.chatId,
+        ...(sentMessageId !== undefined ? { messageId: sentMessageId } : {}),
+        requestedByActorId: input.actorId,
+        toolName: spec.name,
+        args: input.args,
+        summary: input.summary,
+        identity: decision.identity,
+        status: "awaiting",
+        expiresAtMs,
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+      };
+      if (this.toolConfirmationStore) {
+        await this.toolConfirmationStore.createConfirmation(record);
+      }
+      return { status: "awaiting_confirmation", confirmation: record };
+    }
+
+    const result = await this.toolGateway.execute({
+      toolName: spec.name,
+      args: input.args,
+      identity: decision.identity,
+    });
+    return { status: "executed", result };
+  }
+
   private async handleCardAction(event: UnifiedEvent): Promise<void> {
+    if (
+      event.cardActionKey === "tool_confirm" ||
+      event.cardActionKey === "tool_cancel"
+    ) {
+      await this.handleToolConfirmationCallback(event);
+      return;
+    }
+
     if (event.cardActionKey !== "onboarding_summarize") {
       return;
     }
@@ -556,6 +694,12 @@ export class TarsPipeline {
       });
     }
 
+    const referencedDocs = await this.fetchReferencedDocsForSnapshot(
+      snapshot.scope,
+      snapshot.newEvents,
+      chatPolicy,
+    );
+
     const recentSent = await this.outboxStore.listRecentSentActions(
       snapshot.scope,
       5,
@@ -609,6 +753,7 @@ export class TarsPipeline {
         recentBotTexts,
         botName,
         memoryGraph,
+        referencedDocs,
       );
       if (deliberationResult.usage && deliberationResult.model) {
         await this.outboxStore.recordTokenUsage({
@@ -660,6 +805,7 @@ export class TarsPipeline {
                     recentBotTexts,
                     botName,
                     memoryGraph,
+                    referencedDocs,
                   ),
                 }
               : {}),
@@ -779,5 +925,155 @@ export class TarsPipeline {
     } catch (err) {
       this.onError?.(err, `ambient_collect:${scope.chatId}`);
     }
+  }
+
+  private async handleToolConfirmationCallback(
+    event: UnifiedEvent,
+  ): Promise<void> {
+    const rawId = event.cardActionValue?.confirmation_id;
+    const confirmationId = typeof rawId === "string" ? rawId.trim() : "";
+    if (!confirmationId || !this.toolConfirmationStore || !this.toolGateway) {
+      return;
+    }
+
+    const record =
+      await this.toolConfirmationStore.getConfirmation(confirmationId);
+    if (!record || record.status !== "awaiting") return;
+
+    const nowMs = this.clock.nowMs();
+    if (event.cardActionKey === "tool_cancel") {
+      await this.toolConfirmationStore.updateConfirmation(confirmationId, {
+        status: "cancelled",
+        updatedAtMs: nowMs,
+      });
+      return;
+    }
+
+    if (nowMs > record.expiresAtMs) {
+      await this.toolConfirmationStore.updateConfirmation(confirmationId, {
+        status: "expired",
+        updatedAtMs: nowMs,
+      });
+      await this.executor.execute({
+        scope: event.scope,
+        action: {
+          type: "reply_in_thread",
+          level: "L1",
+          target: event.scope.chatId,
+          deliveryStyle: "short_reply",
+          content: `该操作确认卡片已过期（${record.toolName}），未执行任何变更；如需继续请重新发起。`,
+          itemRef: null,
+        },
+        effectiveDeliveryStyle: "short_reply",
+        snapshotAtMs: nowMs,
+        triggeredByImmediate: true,
+        ...(event.messageId !== undefined
+          ? { replyToMessageId: event.messageId }
+          : {}),
+        replyInThread: false,
+      });
+      return;
+    }
+
+    const result = await this.toolGateway.execute({
+      toolName: record.toolName,
+      args: record.args,
+      identity: record.identity,
+    });
+    await this.toolConfirmationStore.updateConfirmation(confirmationId, {
+      status: result.ok ? "executed" : "failed",
+      resultJson: JSON.stringify(result),
+      updatedAtMs: this.clock.nowMs(),
+    });
+
+    const feedbackText = result.ok
+      ? `✅ 已执行「${record.toolName}」：${result.summary}${result.textExcerpt ? `\n\n${result.textExcerpt.slice(0, 500)}` : ""}`
+      : `❌ 执行「${record.toolName}」失败：${result.error ?? result.summary}${result.degradedReason ? `\n建议：${result.degradedReason}` : ""}`;
+
+    await this.executor.execute({
+      scope: event.scope,
+      action: {
+        type: "reply_in_thread",
+        level: "L1",
+        target: event.scope.chatId,
+        deliveryStyle: "short_reply",
+        content: feedbackText,
+        itemRef: null,
+      },
+      effectiveDeliveryStyle: "short_reply",
+      snapshotAtMs: this.clock.nowMs(),
+      triggeredByImmediate: true,
+      ...(event.messageId !== undefined
+        ? { replyToMessageId: event.messageId }
+        : {}),
+      replyInThread: false,
+    });
+  }
+
+  private async fetchReferencedDocsForSnapshot(
+    scope: UnifiedEvent["scope"],
+    events: readonly UnifiedEvent[],
+    policy: ReturnType<typeof resolveEffectiveChatPolicy>,
+  ): Promise<string | undefined> {
+    if (
+      !this.toolGateway ||
+      !policy.tools.enabled ||
+      !policy.tools.autoFetchFeishuLinks
+    ) {
+      return undefined;
+    }
+    const docSpec = this.toolGateway
+      .listTools()
+      .find((t) => t.name === "feishu_doc_fetch");
+    if (!docSpec) return undefined;
+
+    const urls = new Set<string>();
+    let latestEvent: UnifiedEvent | undefined;
+    for (const evt of events) {
+      if (!evt.text) continue;
+      const matches = evt.text.match(
+        /https?:\/\/[A-Za-z0-9.-]+\.(?:feishu\.cn|larksuite\.com|larkoffice\.com)\/(?:docx|wiki)\/[A-Za-z0-9]+/g,
+      );
+      if (matches && matches.length > 0) {
+        latestEvent = evt;
+        for (const m of matches) {
+          urls.add(m);
+          if (urls.size >= 2) break;
+        }
+      }
+      if (urls.size >= 2) break;
+    }
+    if (urls.size === 0 || !latestEvent) return undefined;
+
+    const decision = resolveToolPolicyDecision({
+      tool: docSpec,
+      scope,
+      actorId: latestEvent.actor.id,
+      isDirectMessage: Boolean(latestEvent.isDirectMessage),
+      toolsEnabled: policy.tools.enabled,
+      privilegedUserOpenIds: policy.tools.privilegedUserOpenIds,
+      autoExecuteL2Tools: policy.tools.autoExecuteL2Tools,
+    });
+    if (!decision.allowed) return undefined;
+
+    const snippets: string[] = [];
+    for (const url of urls) {
+      const res = await this.toolGateway.execute({
+        toolName: "feishu_doc_fetch",
+        args: { doc: url },
+        identity: decision.identity,
+        timeoutMs: 12_000,
+      });
+      if (res.ok && res.textExcerpt) {
+        snippets.push(
+          `[Document ${url} (via ${res.identityUsed})]\n${res.textExcerpt.slice(0, 2500)}`,
+        );
+      } else {
+        snippets.push(
+          `[Document ${url} UNAVAILABLE via ${res.identityUsed}: ${res.error ?? "permission denied"} — inform teammates honestly if they ask about it]`,
+        );
+      }
+    }
+    return snippets.length > 0 ? snippets.join("\n\n") : undefined;
   }
 }

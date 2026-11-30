@@ -82,4 +82,17 @@ export interface ChannelAdapter {
     readonly historyCount: number;
     readonly mode: ChatRunMode;
   }): Promise<SendActionResult>;
+  /**
+   * Sends an interactive L2 confirmation card for write tools (docs/sheets/base/whiteboard/tasks).
+   */
+  sendToolConfirmationCard?(input: {
+    readonly scope: Scope;
+    readonly confirmationId: string;
+    readonly toolName: string;
+    readonly toolLabel: string;
+    readonly identity: "bot" | "user";
+    readonly summary: string;
+    readonly expiresAtMs: number;
+    readonly replyToMessageId?: string;
+  }): Promise<SendActionResult>;
 }

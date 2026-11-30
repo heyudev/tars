@@ -1,20 +1,41 @@
 import { describe, expect, it } from "vitest";
-import { PolicyConfigSchema } from "../../src/core/index.js";
+import { PolicyConfigSchema, type ToolGateway } from "../../src/core/index.js";
+import { FEISHU_TOOL_SPECS } from "../../src/adapters/feishu/index.js";
 import { SqliteEventStore } from "../../src/support/storage/index.js";
 import { dispatchWebConsoleRequest } from "../../src/web/server.js";
 
 describe("Embedded Web Console API & UI", () => {
-  it("enforces bearer auth, serves UI HTML, supports governed verify/supersede/bundle simulator, and exports Markdown & corrections", async () => {
+  it("enforces bearer auth, serves multi-dim Wiki UI HTML, supports governed verify/supersede/bundle simulator, tools API, and exports Markdown & corrections", async () => {
     const store = new SqliteEventStore({ dbPath: ":memory:" });
     const policy = PolicyConfigSchema.parse({
       chats: {
         oc_dev: { name: "Engineering", enabled: true, mode: "live" },
       },
     });
+    const mockGateway: ToolGateway = {
+      listTools: () => FEISHU_TOOL_SPECS,
+      getStatus: async () => ({
+        available: true,
+        binary: "lark-cli",
+        version: "1.0.95",
+        installedSkills: [
+          { name: "lark-doc", description: "飞书云文档操作" },
+          { name: "lark-base", description: "飞书多维表格" },
+        ],
+      }),
+      execute: async (req) => ({
+        ok: true,
+        toolName: req.toolName,
+        identityUsed: req.identity,
+        summary: `Executed ${req.toolName}`,
+        textExcerpt: "# Mock Result",
+      }),
+    };
     const opts = {
       store,
       getPolicy: () => policy,
       getBotName: () => "TeamBot",
+      toolGateway: mockGateway,
       authToken: "secret-test-token",
     };
 
@@ -26,6 +47,9 @@ describe("Embedded Web Console API & UI", () => {
       );
       expect(uiRes.status).toBe(200);
       expect(uiRes.body).toContain("TeamBot");
+      expect(uiRes.body).toContain("结构化 Wiki");
+      expect(uiRes.body).toContain("3+2 分类");
+      expect(uiRes.body).toContain("飞书技能 &amp; L2 审批");
       expect(uiRes.body).toContain("关系图谱");
       expect(uiRes.body).toContain("群视角");
 
@@ -160,7 +184,65 @@ describe("Embedded Web Console API & UI", () => {
       expect(mdRes.body).toContain("📌 发布灰度标准");
       expect(mdRes.body).toContain("supersedes");
 
-      // 8) Delete entity cleanly.
+      // 8) Tools status & L1/L2 execution endpoints.
+      const toolStatusRes = await dispatchWebConsoleRequest(
+        { method: "GET", url: "/api/tools/status", headers: authHeaders },
+        opts,
+      );
+      expect(toolStatusRes.status).toBe(200);
+      const ts = JSON.parse(toolStatusRes.body) as {
+        enabled: boolean;
+        status: { available: boolean; installedSkills: unknown[] };
+        tools: unknown[];
+      };
+      expect(ts.enabled).toBe(true);
+      expect(ts.status.available).toBe(true);
+      expect(ts.tools.length).toBeGreaterThanOrEqual(16);
+
+      // L2 write without confirm:true returns requiresConfirmation=true.
+      const l2GateRes = await dispatchWebConsoleRequest(
+        {
+          method: "POST",
+          url: "/api/tools/execute",
+          headers: authHeaders,
+          body: JSON.stringify({
+            toolName: "feishu_doc_create",
+            args: { title: "Wiki 快照", markdown: "# hello" },
+          }),
+        },
+        opts,
+      );
+      expect(l2GateRes.status).toBe(200);
+      expect(
+        (JSON.parse(l2GateRes.body) as { requiresConfirmation: boolean })
+          .requiresConfirmation,
+      ).toBe(true);
+
+      // L2 write with confirm:true executes and persists audit record.
+      const l2ExecRes = await dispatchWebConsoleRequest(
+        {
+          method: "POST",
+          url: "/api/tools/execute",
+          headers: authHeaders,
+          body: JSON.stringify({
+            toolName: "feishu_doc_create",
+            confirm: true,
+            args: { title: "Wiki 快照", markdown: "# hello" },
+          }),
+        },
+        opts,
+      );
+      expect(l2ExecRes.status).toBe(200);
+      const l2Exec = JSON.parse(l2ExecRes.body) as {
+        requiresConfirmation: boolean;
+        result: { ok: boolean; identityUsed: string };
+      };
+      expect(l2Exec.requiresConfirmation).toBe(false);
+      expect(l2Exec.result.ok).toBe(true);
+      expect(l2Exec.result.identityUsed).toBe("user");
+      expect((await store.listConfirmations(10)).length).toBe(1);
+
+      // 9) Delete entity cleanly.
       const delRes = await dispatchWebConsoleRequest(
         {
           method: "DELETE",

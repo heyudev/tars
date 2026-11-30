@@ -335,3 +335,90 @@ export function buildOnboardingCardSchema(input: {
     },
   };
 }
+
+export function buildToolConfirmationCardSchema(input: {
+  readonly confirmationId: string;
+  readonly toolName: string;
+  readonly toolLabel: string;
+  readonly identity: "bot" | "user";
+  readonly summary: string;
+  readonly expiresAtMs: number;
+}): Record<string, unknown> {
+  const expireStr = new Date(input.expiresAtMs).toLocaleTimeString("zh-CN", {
+    hour12: false,
+  });
+  const idLabel =
+    input.identity === "user" ? "管理员个人身份 (user)" : "应用机器人身份 (bot)";
+
+  return {
+    schema: "2.0",
+    config: {
+      update_multi: true,
+    },
+    body: {
+      elements: [
+        {
+          tag: "markdown",
+          content: [
+            `**待确认操作 · ${input.toolLabel}**`,
+            "",
+            `${input.summary}`,
+            "",
+            `- **工具**：\`${input.toolName}\``,
+            `- **执行身份**：${idLabel}`,
+            `- **有效期至**：${expireStr}（过期自动失效）`,
+          ].join("\n"),
+        },
+        {
+          tag: "column_set",
+          flex_mode: "none",
+          horizontal_spacing: "small",
+          columns: [
+            {
+              tag: "column",
+              width: "auto",
+              elements: [
+                {
+                  tag: "button",
+                  text: { tag: "plain_text", content: "确认执行" },
+                  type: "primary",
+                  size: "small",
+                  behaviors: [
+                    {
+                      type: "callback",
+                      value: {
+                        action: "tool_confirm",
+                        confirmation_id: input.confirmationId,
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              tag: "column",
+              width: "auto",
+              elements: [
+                {
+                  tag: "button",
+                  text: { tag: "plain_text", content: "取消" },
+                  type: "default",
+                  size: "small",
+                  behaviors: [
+                    {
+                      type: "callback",
+                      value: {
+                        action: "tool_cancel",
+                        confirmation_id: input.confirmationId,
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  };
+}

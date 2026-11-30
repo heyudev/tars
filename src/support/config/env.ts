@@ -28,6 +28,8 @@ export const TarsEnvSchema = z.object({
   TARS_WEB_HOST: z.string().min(1).default("127.0.0.1"),
   TARS_WEB_PORT: z.coerce.number().int().min(0).max(65535).default(3800),
   TARS_WEB_TOKEN: z.string().min(1).optional(),
+  TARS_LARK_CLI_ENABLED: BooleanEnvSchema.optional(),
+  TARS_LARK_CLI_BIN: z.string().min(1).default("lark-cli"),
 });
 
 export interface TarsRuntimeConfig {
@@ -50,6 +52,10 @@ export interface TarsRuntimeConfig {
     readonly host: string;
     readonly port: number;
     readonly authToken?: string;
+  };
+  readonly larkCli: {
+    readonly enabled: boolean;
+    readonly binary: string;
   };
   readonly policyPath?: string;
   readonly dataDir: string;
@@ -98,6 +104,10 @@ export function loadRuntimeConfig(
         ? { authToken: parsed.TARS_WEB_TOKEN }
         : {}),
     },
+    larkCli: {
+      enabled: parsed.TARS_LARK_CLI_ENABLED ?? true,
+      binary: parsed.TARS_LARK_CLI_BIN,
+    },
     dataDir: parsed.TARS_DATA_DIR,
     logLevel: parsed.TARS_LOG_LEVEL,
   };
@@ -135,6 +145,10 @@ export function redactConfigForLog(
       host: config.web.host,
       port: config.web.port,
       authToken: config.web.authToken ? "[REDACTED]" : null,
+    },
+    larkCli: {
+      enabled: config.larkCli.enabled,
+      binary: config.larkCli.binary,
     },
     ...(config.policyPath !== undefined
       ? { policyPath: config.policyPath }

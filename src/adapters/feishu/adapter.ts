@@ -12,6 +12,7 @@ import type {
 import {
   buildCardKitStreamingSchema,
   buildOnboardingCardSchema,
+  buildToolConfirmationCardSchema,
   FeishuStreamingCardSession,
   type FeishuCardKitTransport,
 } from "./streaming-card.js";
@@ -449,6 +450,47 @@ export class FeishuAdapter implements ChannelAdapter {
         receive_id: input.targetId,
         msg_type: "interactive",
         content: JSON.stringify(card),
+      },
+    });
+    return { messageId: res.data?.message_id ?? "" };
+  }
+
+  async sendToolConfirmationCard(input: {
+    readonly scope: Scope;
+    readonly confirmationId: string;
+    readonly toolName: string;
+    readonly toolLabel: string;
+    readonly identity: "bot" | "user";
+    readonly summary: string;
+    readonly expiresAtMs: number;
+    readonly replyToMessageId?: string;
+  }): Promise<SendActionResult> {
+    const card = buildToolConfirmationCardSchema({
+      confirmationId: input.confirmationId,
+      toolName: input.toolName,
+      toolLabel: input.toolLabel,
+      identity: input.identity,
+      summary: input.summary,
+      expiresAtMs: input.expiresAtMs,
+    });
+    const content = JSON.stringify(card);
+    if (input.replyToMessageId) {
+      const res = await this.client.im.v1.message.reply({
+        path: { message_id: input.replyToMessageId },
+        data: {
+          msg_type: "interactive",
+          content,
+          reply_in_thread: Boolean(input.scope.threadId),
+        },
+      });
+      return { messageId: res.data?.message_id ?? "" };
+    }
+    const res = await this.client.im.v1.message.create({
+      params: { receive_id_type: "chat_id" },
+      data: {
+        receive_id: input.scope.chatId,
+        msg_type: "interactive",
+        content,
       },
     });
     return { messageId: res.data?.message_id ?? "" };

@@ -29,6 +29,23 @@ export const MemorySpacePolicySchema = z.object({
 });
 export type MemorySpacePolicy = z.infer<typeof MemorySpacePolicySchema>;
 
+export const ToolsPolicySchema = z.object({
+  /** Whether external IM skill tools (e.g. lark-cli docs/sheets/base/whiteboard) are enabled. */
+  enabled: z.boolean().default(true),
+  /** Automatically fetch Feishu Doc/Wiki links mentioned in messages (strictly respecting bot/user boundary). */
+  autoFetchFeishuLinks: z.boolean().default(true),
+  /**
+   * Hybrid identity (Option 3): open_ids allowed to use `--as user` identity strictly in DM or Web Console.
+   * Group chats ALWAYS enforce `--as bot` regardless of this list.
+   */
+  privilegedUserOpenIds: z.array(z.string().min(1)).default([]),
+  /** L2 write tool names explicitly allowlisted to execute without interactive card confirmation. */
+  autoExecuteL2Tools: z.array(z.string().min(1)).default([]),
+  /** Expiry TTL for L2 tool confirmation cards in milliseconds (default 15 minutes). */
+  confirmationTtlMs: z.number().int().min(30_000).default(900_000),
+});
+export type ToolsPolicy = z.infer<typeof ToolsPolicySchema>;
+
 export const OnboardingCardTargetSchema = z.enum(["none", "dm_inviter", "chat"]);
 export type OnboardingCardTarget = z.infer<typeof OnboardingCardTargetSchema>;
 
@@ -102,6 +119,7 @@ export const PolicyDefaultsSchema = z.object({
   proactiveLevel: ProactiveLevelSchema.default("balanced"),
   onJoin: OnJoinPolicySchema.default({}),
   memorySpaces: MemorySpacePolicySchema.default({}),
+  tools: ToolsPolicySchema.default({}),
   quietHours: QuietHoursSchema.nullable().default(null),
   debounce: DebouncePolicySchema.default({}),
   rateLimits: RateLimitPolicySchema.default({}),
@@ -122,6 +140,7 @@ export const ChatPolicyOverrideSchema = z.object({
   proactiveLevel: ProactiveLevelSchema.optional(),
   onJoin: OnJoinPolicySchema.partial().optional(),
   memorySpaces: MemorySpacePolicySchema.partial().optional(),
+  tools: ToolsPolicySchema.partial().optional(),
   profiles: z
     .array(RoleProfileSchema)
     .default(["general_discussion", "project_followup", "tech_support"]),
@@ -151,6 +170,7 @@ export interface EffectiveChatPolicy {
   readonly proactiveLevel: ProactiveLevel;
   readonly onJoin: OnJoinPolicy;
   readonly memorySpaces: MemorySpacePolicy;
+  readonly tools: ToolsPolicy;
   readonly profiles: readonly RoleProfile[];
   readonly quietHours: QuietHours | null;
   readonly debounce: DebouncePolicy;
@@ -179,6 +199,7 @@ export function resolveEffectiveChatPolicy(
       proactiveLevel: policy.defaults.proactiveLevel,
       onJoin: policy.defaults.onJoin,
       memorySpaces: policy.defaults.memorySpaces,
+      tools: policy.defaults.tools,
       profiles: [],
       quietHours: policy.defaults.quietHours,
       debounce: policy.defaults.debounce,
@@ -232,6 +253,21 @@ export function resolveEffectiveChatPolicy(
       defaultVisibility:
         override.memorySpaces?.defaultVisibility ??
         policy.defaults.memorySpaces.defaultVisibility,
+    },
+    tools: {
+      enabled: override.tools?.enabled ?? policy.defaults.tools.enabled,
+      autoFetchFeishuLinks:
+        override.tools?.autoFetchFeishuLinks ??
+        policy.defaults.tools.autoFetchFeishuLinks,
+      privilegedUserOpenIds:
+        override.tools?.privilegedUserOpenIds ??
+        policy.defaults.tools.privilegedUserOpenIds,
+      autoExecuteL2Tools:
+        override.tools?.autoExecuteL2Tools ??
+        policy.defaults.tools.autoExecuteL2Tools,
+      confirmationTtlMs:
+        override.tools?.confirmationTtlMs ??
+        policy.defaults.tools.confirmationTtlMs,
     },
     profiles: override.profiles,
     quietHours:

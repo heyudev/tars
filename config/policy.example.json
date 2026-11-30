@@ -16,6 +16,13 @@
       "publishSpace": "default",
       "defaultVisibility": "shared"
     },
+    "tools": {
+      "enabled": true,
+      "autoFetchFeishuLinks": true,
+      "privilegedUserOpenIds": [],
+      "autoExecuteL2Tools": [],
+      "confirmationTtlMs": 900000
+    },
     "quietHours": {
       "timezone": "Asia/Shanghai",
       "startHour": 22,

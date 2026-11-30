@@ -35,12 +35,16 @@ import type {
   OriginType,
   OutboxActionRecord,
   OutboxActionStatus,
+  PendingToolConfirmation,
   RelationType,
   ScheduledTask,
   ScheduledTaskKind,
   ScheduledTaskStatus,
   Scope,
   ScopedEventStore,
+  ToolConfirmationStatus,
+  ToolConfirmationStore,
+  ToolIdentityMode,
   TrustState,
   UnifiedEvent,
   UnifiedEventKind,
@@ -401,6 +405,28 @@ CREATE INDEX IF NOT EXISTS idx_memory_corrections_time
   ON memory_corrections (recorded_at_ms DESC);
 `;
 
+const MIGRATION_007_SQL = `
+CREATE TABLE IF NOT EXISTS pending_tool_confirmations (
+  confirmation_id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  message_id TEXT,
+  requested_by_actor_id TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  args_json TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  identity TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'awaiting',
+  expires_at_ms INTEGER NOT NULL,
+  result_json TEXT,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tool_confirmations_status
+  ON pending_tool_confirmations (status, updated_at_ms DESC);
+`;
+
 const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 1, sql: MIGRATION_001_SQL },
   { version: 2, sql: MIGRATION_002_SQL },
@@ -408,7 +434,25 @@ const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 4, sql: MIGRATION_004_SQL },
   { version: 5, sql: MIGRATION_005_SQL },
   { version: 6, sql: MIGRATION_006_SQL },
+  { version: 7, sql: MIGRATION_007_SQL },
 ];
+
+interface ToolConfirmationRow {
+  confirmation_id: string;
+  workspace_id: string;
+  chat_id: string;
+  message_id: string | null;
+  requested_by_actor_id: string;
+  tool_name: string;
+  args_json: string;
+  summary: string;
+  identity: string;
+  status: string;
+  expires_at_ms: number;
+  result_json: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
 
 interface EntityRow {
   entity_id: string;
@@ -508,7 +552,8 @@ export class SqliteEventStore
     WindowAndSchedulerStore,
     ActionOutboxStore,
     DecisionTraceStore,
-    MemoryGraphStore
+    MemoryGraphStore,
+    ToolConfirmationStore
 {
   private readonly db: DatabaseSync;
   private readonly clock: Clock;
@@ -2544,6 +2589,108 @@ export class SqliteEventStore
       entityIds: JSON.parse(row.entity_ids_json) as string[],
       ...(row.status !== null ? { status: row.status } : {}),
       pinned: row.pinned === 1,
+      createdAtMs: row.created_at_ms,
+      updatedAtMs: row.updated_at_ms,
+    };
+  }
+
+  // ---- ToolConfirmationStore implementation (Migration 007) ----
+
+  async createConfirmation(record: PendingToolConfirmation): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO pending_tool_confirmations (
+          confirmation_id, workspace_id, chat_id, message_id,
+          requested_by_actor_id, tool_name, args_json, summary,
+          identity, status, expires_at_ms, result_json,
+          created_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        record.confirmationId,
+        record.workspaceId,
+        record.chatId,
+        record.messageId ?? null,
+        record.requestedByActorId,
+        record.toolName,
+        JSON.stringify(record.args),
+        record.summary,
+        record.identity,
+        record.status,
+        record.expiresAtMs,
+        record.resultJson ?? null,
+        record.createdAtMs,
+        record.updatedAtMs,
+      );
+  }
+
+  async getConfirmation(
+    confirmationId: string,
+  ): Promise<PendingToolConfirmation | null> {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM pending_tool_confirmations WHERE confirmation_id = ?",
+      )
+      .get(confirmationId) as unknown as ToolConfirmationRow | undefined;
+    return row ? this.toToolConfirmation(row) : null;
+  }
+
+  async updateConfirmation(
+    confirmationId: string,
+    patch: {
+      readonly status: ToolConfirmationStatus;
+      readonly messageId?: string;
+      readonly resultJson?: string;
+      readonly updatedAtMs: number;
+    },
+  ): Promise<PendingToolConfirmation | null> {
+    const existing = await this.getConfirmation(confirmationId);
+    if (!existing) return null;
+
+    this.db
+      .prepare(
+        `UPDATE pending_tool_confirmations
+         SET status = ?,
+             message_id = COALESCE(?, message_id),
+             result_json = COALESCE(?, result_json),
+             updated_at_ms = ?
+         WHERE confirmation_id = ?`,
+      )
+      .run(
+        patch.status,
+        patch.messageId ?? null,
+        patch.resultJson ?? null,
+        patch.updatedAtMs,
+        confirmationId,
+      );
+    return this.getConfirmation(confirmationId);
+  }
+
+  async listConfirmations(limit = 50): Promise<PendingToolConfirmation[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM pending_tool_confirmations ORDER BY created_at_ms DESC LIMIT ?`,
+      )
+      .all(limit) as unknown as ToolConfirmationRow[];
+    return rows.map((r) => this.toToolConfirmation(r));
+  }
+
+  private toToolConfirmation(
+    row: ToolConfirmationRow,
+  ): PendingToolConfirmation {
+    return {
+      confirmationId: row.confirmation_id,
+      workspaceId: row.workspace_id,
+      chatId: row.chat_id,
+      ...(row.message_id !== null ? { messageId: row.message_id } : {}),
+      requestedByActorId: row.requested_by_actor_id,
+      toolName: row.tool_name,
+      args: JSON.parse(row.args_json) as Record<string, unknown>,
+      summary: row.summary,
+      identity: row.identity as ToolIdentityMode,
+      status: row.status as ToolConfirmationStatus,
+      expiresAtMs: row.expires_at_ms,
+      ...(row.result_json !== null ? { resultJson: row.result_json } : {}),
       createdAtMs: row.created_at_ms,
       updatedAtMs: row.updated_at_ms,
     };

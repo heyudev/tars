@@ -59,6 +59,7 @@ export function buildDeliberationMessages(
   recentBotMessages: readonly string[] = [],
   botName?: string,
   memoryGraph?: KnowledgeBundle | MemoryGraphContext,
+  referencedDocs?: string,
 ): ModelMessage[] {
   const displayName = botName?.trim() || "AI 助手";
   const formatEvt = (evt: EvaluationSnapshot["newEvents"][number]): string =>
@@ -115,6 +116,9 @@ export function buildDeliberationMessages(
         "<working_memory_graph>",
         graphBlock,
         "</working_memory_graph>",
+        ...(referencedDocs
+          ? ["", "<referenced_documents>", referencedDocs, "</referenced_documents>"]
+          : []),
         "",
         "Your recent messages in this thread (avoid repeating):",
         botBlock,
@@ -141,6 +145,7 @@ export function buildStreamingReplyMessages(
   recentBotMessages: readonly string[] = [],
   botName?: string,
   memoryGraph?: KnowledgeBundle | MemoryGraphContext,
+  referencedDocs?: string,
 ): ModelMessage[] {
   const displayName = botName?.trim() || "AI 助手";
   const formatEvt = (evt: EvaluationSnapshot["newEvents"][number]): string =>
@@ -178,6 +183,9 @@ export function buildStreamingReplyMessages(
         "<working_memory_graph>",
         graphBlock,
         "</working_memory_graph>",
+        ...(referencedDocs
+          ? ["", "<referenced_documents>", referencedDocs, "</referenced_documents>"]
+          : []),
         "",
         "Planned reply direction (refine into a natural, crisp teammate reply):",
         plannedAction.content,
@@ -277,12 +285,14 @@ export class DeliberationEngine {
     recentBotMessages: readonly string[] = [],
     botName?: string,
     memoryGraph?: KnowledgeBundle | MemoryGraphContext,
+    referencedDocs?: string,
   ): Promise<DeliberationResult> {
     const baseMessages = buildDeliberationMessages(
       snapshot,
       recentBotMessages,
       botName,
       memoryGraph,
+      referencedDocs,
     );
     try {
       const res = await this.modelClient.decideStructured({
